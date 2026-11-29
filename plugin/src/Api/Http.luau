@@ -40,9 +40,11 @@ end
 
 local function requestWithTimeout(options: { [string]: any }, timeout: number): (boolean, any)
 	local finished = false
+	local waiting = false
 	local success, response = false, "timeout" :: any
 	local caller = coroutine.running()
 
+	-- RequestAsync can fail instantly (playtest client), so only wake the caller if it's actually asleep
 	task.spawn(function()
 		local ok, result = pcall(HttpService.RequestAsync, HttpService, options :: any)
 		if finished then
@@ -50,7 +52,9 @@ local function requestWithTimeout(options: { [string]: any }, timeout: number): 
 		end
 		finished = true
 		success, response = ok, result
-		task.spawn(caller)
+		if waiting then
+			task.spawn(caller)
+		end
 	end)
 
 	local timer = task.delay(timeout, function()
@@ -59,10 +63,13 @@ local function requestWithTimeout(options: { [string]: any }, timeout: number): 
 		end
 		finished = true
 		success, response = false, "timeout"
-		task.spawn(caller)
+		if waiting then
+			task.spawn(caller)
+		end
 	end)
 
 	if not finished then
+		waiting = true
 		coroutine.yield()
 	end
 	pcall(task.cancel, timer)
