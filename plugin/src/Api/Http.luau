@@ -84,6 +84,16 @@ local function decode(body: string?): any
 	return if ok then data else nil
 end
 
+local function encode(payload: any): string?
+	if payload == nil then
+		return nil
+	end
+	if type(payload) == "table" and next(payload) == nil then
+		return "{}"
+	end
+	return (string.gsub(HttpService:JSONEncode(payload), '"@@checkpointltc%.null@@"', "null"))
+end
+
 local function backoff(attempt: number): number
 	local base = Config.network.backoffBaseSeconds * 2 ^ (attempt - 1)
 	return math.min(base, Config.network.backoffMaxSeconds) * (0.75 + math.random() * 0.5)
@@ -100,9 +110,7 @@ function Http.request(
 		Url = Config.apiBaseUrl .. path,
 		Method = method,
 		Headers = headers,
-		Body = if payload ~= nil
-			then (string.gsub(HttpService:JSONEncode(payload), '"@@checkpointltc%.null@@"', "null"))
-			else nil,
+		Body = encode(payload),
 	}
 	options.Headers["Content-Type"] = "application/json"
 	options.Headers["X-Plugin-Version"] = Config.version
@@ -138,7 +146,10 @@ function Http.request(
 				response.StatusCode,
 				data
 			)
-			if not retryableStatus[response.StatusCode] or (serverError and serverError.code == "cooldown") then
+			if
+				not retryableStatus[response.StatusCode]
+				or (serverError and (serverError.code == "cooldown" or serverError.code == "rate_limited"))
+			then
 				return last
 			end
 		end

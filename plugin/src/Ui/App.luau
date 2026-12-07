@@ -480,6 +480,7 @@ function App.whatsNew(_targets: { [string]: GuiObject }, force: boolean)
 		title = "Updated to " .. Config.whatsNew.version,
 		subtitle = "Here's what's new.",
 		bullets = Config.whatsNew.items,
+		later = Config.whatsNew.later,
 	})
 	Actions.setPreference("seenVersion", Config.whatsNew.version)
 end

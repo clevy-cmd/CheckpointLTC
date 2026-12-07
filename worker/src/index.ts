@@ -16,6 +16,7 @@ import * as submissions from "./routes/submissions";
 import * as review from "./routes/review";
 import * as games from "./routes/games";
 import * as trashRoutes from "./routes/trash";
+import { poll } from "./routes/poll";
 import { me } from "./routes/me";
 import { undoLast } from "./routes/undo";
 import { listActivity } from "./activity";
@@ -67,6 +68,7 @@ const routes: Route[] = [
   { method: "POST", pattern: at("/v1/game/reports"), auth: false, handler: games.receiveGameReport, limiter: "none", skipIpLimit: true },
 
   { method: "GET", pattern: at("/v1/me"), auth: true, handler: me },
+  { method: "POST", pattern: at("/v1/poll"), auth: true, handler: poll },
   { method: "GET", pattern: at("/v1/preferences"), auth: true, handler: preferences.getPreferences },
   { method: "PATCH", pattern: at("/v1/preferences"), auth: true, handler: preferences.patchPreferences },
   { method: "GET", pattern: at("/v1/sessions"), auth: true, handler: listSessions },

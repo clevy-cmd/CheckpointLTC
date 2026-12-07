@@ -89,9 +89,13 @@ end
 
 Actions.fail = fail
 
+local function redraw()
+	Actions.contentChanged:fire()
+end
+
 local function changed()
 	Store.set({ lastChangeAt = os.clock() })
-	Actions.contentChanged:fire()
+	redraw()
 end
 
 local function rememberPeople(people: { any }?)
@@ -245,7 +249,7 @@ local function applyDetail(data: any)
 	Actions.resolveNames(ids)
 	Store.set({ detail = counted(detail), detailLoading = false })
 	Store.clear("detailError")
-	changed()
+	redraw()
 	syncOpenComments()
 end
 
@@ -258,6 +262,9 @@ local function applyDelta(data: any)
 	local copy = cloneDetail(detail)
 	copy.revision = data.revision
 	copy.role = data.role
+	if type(data.presence) == "table" then
+		copy.presence = data.presence
+	end
 	for _, removed in data.removed or {} do
 		local index = findItemIndex(copy, removed)
 		if index and not pendingItems[removed] then
@@ -276,8 +283,40 @@ local function applyDelta(data: any)
 	end
 	sortItems(copy.items)
 	Store.set({ detail = counted(copy) })
-	changed()
+	redraw()
 	syncOpenComments()
+end
+
+local function presenceKey(people: { any }?): string
+	local parts = {}
+	for _, person in people or {} do
+		table.insert(parts, tostring(person.userId) .. ":" .. tostring(person.itemId))
+	end
+	table.sort(parts)
+	return table.concat(parts, ",")
+end
+
+local function applyPresence(listId: string, people: any)
+	local detail = Store.get().detail
+	if type(people) ~= "table" or not detail or detail.list.id ~= listId then
+		return
+	end
+	if presenceKey(detail.presence) == presenceKey(people) then
+		return
+	end
+	local copy = table.clone(detail)
+	copy.presence = people
+	Store.set({ detail = copy })
+	redraw()
+end
+
+local function applyNotifications(data: any)
+	Store.set({ notifications = { list = data.notifications, unread = data.unread } })
+	local ids = {}
+	for _, n in data.notifications do
+		table.insert(ids, n.actorId)
+	end
+	Actions.resolveNames(ids)
 end
 
 local function markSeen(listId: string, revision: number)
@@ -340,7 +379,7 @@ function Actions.refreshHome(silent: boolean?)
 		if result.ok then
 			Store.clear("homeError")
 			Store.set({ home = result.data })
-			changed()
+			redraw()
 		elseif not handleCommonFailure(result) then
 			if Store.get().home == nil then
 				Store.set({ homeError = errorMessage(result) })
@@ -383,6 +422,9 @@ local function loadMeta()
 	end
 end
 
+local panelOpen = false
+local lastListWaiting: string? = nil
+
 local function afterSignIn()
 	Store.set({ phase = "ready", needsPurchase = false })
 	Actions.loadSeenDue()
@@ -393,7 +435,23 @@ local function afterSignIn()
 	Actions.loadMyTasks()
 	local last = Auth.getSetting(Config.settingKeys.lastListPrefix .. tostring(Store.get().userId))
 	if type(last) == "string" and last ~= "" then
-		Actions.openList(last)
+		if panelOpen then
+			Actions.openList(last)
+		else
+			lastListWaiting = last
+		end
+	end
+end
+
+function Actions.setPanelOpen(open: boolean)
+	panelOpen = open
+	local waiting = lastListWaiting
+	if open and waiting then
+		lastListWaiting = nil
+		local state = Store.get()
+		if state.phase == "ready" and state.listId == nil then
+			Actions.openList(waiting)
+		end
 	end
 end
 
@@ -572,6 +630,26 @@ function Actions.openList(listId: string)
 	changed()
 end
 
+local function applyChanges(listId: string, detail: Detail, data: any)
+	if data.mode == "none" then
+		applyPresence(listId, data.presence)
+		return
+	elseif data.mode == "delta" then
+		applyDelta(data)
+	else
+		applyDetail(data)
+	end
+	if data.othersChanged == false then
+		return
+	end
+	Store.set({ lastChangeAt = os.clock() })
+	local prefs = Store.get().prefs
+	if prefs.notifyChanges and Store.get().view ~= "list" and data.othersChanged == true then
+		Actions.toast("info", "Someone changed " .. detail.list.title .. ".")
+	end
+	markSeen(listId, data.revision)
+end
+
 function Actions.syncDetail()
 	local state = Store.get()
 	local detail = state.detail
@@ -590,39 +668,103 @@ function Actions.syncDetail()
 			end
 			return
 		end
-		local data = result.data
-		if data.mode == "none" then
-			return
-		elseif data.mode == "delta" then
-			applyDelta(data)
-		else
-			applyDetail(data)
-		end
-		local prefs = Store.get().prefs
-		if prefs.notifyChanges and Store.get().view ~= "list" and data.othersChanged == true then
-			Actions.toast("info", "Someone changed " .. detail.list.title .. ".")
-		end
-		markSeen(listId, data.revision)
+		applyChanges(listId, detail, result.data)
 	end, 0)
 end
 
-function Actions.refresh(silent: boolean?)
-	if Store.get().phase ~= "ready" then
-		return
-	end
-	Store.set({ refreshing = not silent })
+export type RefreshOptions = { presence: { [string]: any }?, background: boolean? }
+
+local pollSupported = true
+
+function Actions.pollSupported(): boolean
+	return pollSupported
+end
+
+local function legacyRefresh(silent: boolean?, background: boolean?)
 	Actions.refreshHome(silent)
-	Actions.syncDetail()
-	Actions.loadNotifications()
-	local view = Store.get().view
-	if view == "myTasks" then
-		Actions.loadMyTasks()
-	elseif view == "inbox" then
-		Actions.loadReports()
+	if not background then
+		Actions.syncDetail()
 	end
-	task.delay(0.6, function()
-		Store.set({ refreshing = false })
-	end)
+	Actions.loadNotifications()
+end
+
+local function pollNow(silent: boolean?, options: RefreshOptions)
+	Debounce.run("poll", function()
+		local state = Store.get()
+		local listId = if options.background then nil else state.listId
+		local detail = state.detail
+		local body: { [string]: any } = {}
+		if listId then
+			body.listId = listId
+			if detail and detail.list.id == listId then
+				body.since = detail.revision
+			else
+				detail = nil
+			end
+			body.presence = options.presence
+		end
+		local result = Client.poll(body)
+		if not alive then
+			return
+		end
+		if not result.ok then
+			if result.error.status == 404 and result.error.code == "not_found" then
+				pollSupported = false
+				legacyRefresh(silent, options.background)
+			elseif not handleCommonFailure(result) then
+				if Store.get().home == nil then
+					Store.set({ homeError = errorMessage(result) })
+				elseif not silent then
+					Actions.toast("error", errorMessage(result))
+				end
+			end
+			return
+		end
+		local data = result.data
+		Store.clear("homeError")
+		Store.set({ home = data.home })
+		applyNotifications(data.notifications)
+		redraw()
+		local changes = data.changes
+		if not listId or not detail or type(changes) ~= "table" or Store.get().listId ~= listId then
+			return
+		end
+		if type(changes.error) == "table" then
+			if changes.error.code == "not_found" then
+				Actions.loadDetail(listId, true)
+			end
+		else
+			applyChanges(listId, detail, changes)
+		end
+	end, 0)
+end
+
+function Actions.refresh(silent: boolean?, options: RefreshOptions?): boolean
+	if Store.get().phase ~= "ready" then
+		return false
+	end
+	local settings = options or {}
+	if not settings.background then
+		Store.set({ refreshing = not silent })
+	end
+	local polling = pollSupported
+	if polling then
+		pollNow(silent, settings)
+	else
+		legacyRefresh(silent, settings.background)
+	end
+	if not settings.background then
+		local view = Store.get().view
+		if view == "myTasks" then
+			Actions.loadMyTasks()
+		elseif view == "inbox" then
+			Actions.loadReports()
+		end
+		task.delay(0.6, function()
+			Store.set({ refreshing = false })
+		end)
+	end
+	return polling
 end
 
 local function currentDetail(): (string?, Detail?)
@@ -1292,7 +1434,7 @@ function Actions.loadMyTasks()
 		local result = Client.myTasks()
 		if result.ok then
 			Store.set({ myTasks = result.data.items })
-			changed()
+			redraw()
 		else
 			fail(result)
 		end
@@ -1376,13 +1518,8 @@ function Actions.loadNotifications()
 	Debounce.run("notifications", function()
 		local result = Client.notifications()
 		if result.ok then
-			Store.set({ notifications = { list = result.data.notifications, unread = result.data.unread } })
-			local ids = {}
-			for _, n in result.data.notifications do
-				table.insert(ids, n.actorId)
-			end
-			Actions.resolveNames(ids)
-			changed()
+			applyNotifications(result.data)
+			redraw()
 		end
 	end, 0)
 end
@@ -1686,7 +1823,7 @@ function Actions.loadReports()
 			local keys = Client.gameKeys(listId)
 			Store.set({ gameKeys = if keys.ok then keys.data.keys else {} })
 		end
-		changed()
+		redraw()
 	end, 0)
 end
 

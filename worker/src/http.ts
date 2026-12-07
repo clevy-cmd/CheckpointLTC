@@ -83,6 +83,7 @@ export async function readBody(request: Request, maxBytes: number = limits.maxBo
   } catch {
     throw new ApiError("bad_request", "Request body is not valid JSON.");
   }
+  if (Array.isArray(parsed) && parsed.length === 0) return {};
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new ApiError("bad_request", "Request body must be a JSON object.");
   }

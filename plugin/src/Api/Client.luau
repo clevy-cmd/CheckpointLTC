@@ -119,6 +119,10 @@ function Client.templates(): Result
 	return authed("GET", "/v1/templates")
 end
 
+function Client.poll(body: { [string]: any }): Result
+	return authed("POST", "/v1/poll", body)
+end
+
 function Client.home(): Result
 	return authed("GET", "/v1/lists")
 end

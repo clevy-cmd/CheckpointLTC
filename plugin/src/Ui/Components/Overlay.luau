@@ -383,8 +383,13 @@ function Overlay.modalCard(heightScale: number): (Frame, Maid.Maid)
 	return card, maid
 end
 
-function Overlay.notes(options: { title: string, subtitle: string, bullets: { string } })
-	local card, maid = Overlay.modalCard(0.62)
+function Overlay.notes(options: {
+	title: string,
+	subtitle: string,
+	bullets: { string },
+	later: { title: string, items: { string } }?,
+})
+	local card, maid = Overlay.modalCard(if options.later then 0.88 else 0.62)
 	local title = Kit.label({
 		text = options.title,
 		role = "title",
@@ -427,10 +432,35 @@ function Overlay.notes(options: { title: string, subtitle: string, bullets: { st
 		ZIndex = 113,
 		Parent = card,
 	})
-	local rows = {}
+	local entries: { { text: string, heading: boolean?, muted: boolean?, divided: boolean } } = {}
 	for index, text in options.bullets do
+		table.insert(entries, { text = text, divided = index > 1 })
+	end
+	if options.later then
+		table.insert(entries, { text = options.later.title, heading = true, divided = false })
+		for index, text in options.later.items do
+			table.insert(entries, { text = text, muted = true, divided = index > 1 })
+		end
+	end
+
+	local rows = {}
+	for _, entry in entries do
+		local text = entry.text
 		local line: Frame? = nil
-		if index > 1 then
+		if entry.heading then
+			local row = Kit.frame({ ZIndex = 113, Parent = list })
+			local body = Kit.label({
+				text = text,
+				role = "label",
+				token = "accent",
+				yAlign = Enum.TextYAlignment.Center,
+				props = { Position = UDim2.fromScale(0.06, 0), Size = UDim2.fromScale(0.94, 1), ZIndex = 113 },
+			})
+			body.Parent = row
+			table.insert(rows, { row = row, body = body, text = text, line = nil, heading = true })
+			continue
+		end
+		if entry.divided then
 			local divider = Kit.surface("dim", { ZIndex = 113, Parent = list })
 			divider.BackgroundTransparency = 0.55
 			Kit.create("UIGradient", {
@@ -445,9 +475,10 @@ function Overlay.notes(options: { title: string, subtitle: string, bullets: { st
 		end
 		local row = Kit.frame({ ZIndex = 113, Parent = list })
 		local dot = Kit.label({
-			text = "•",
+			text = if entry.muted then "◇" else "•",
 			role = "body",
-			token = "accent",
+			token = if entry.muted then "subtext" else "accent",
+			align = Enum.TextXAlignment.Right,
 			yAlign = Enum.TextYAlignment.Top,
 			noPeek = true,
 			props = { Size = UDim2.fromScale(0.06, 1), ZIndex = 113 },
@@ -456,13 +487,13 @@ function Overlay.notes(options: { title: string, subtitle: string, bullets: { st
 		local body = Kit.label({
 			text = text,
 			role = "body",
-			token = "text",
+			token = if entry.muted then "subtext" else "text",
 			wrap = true,
 			yAlign = Enum.TextYAlignment.Top,
 			props = { Position = UDim2.fromScale(0.06, 0), Size = UDim2.fromScale(0.94, 1), ZIndex = 113 },
 		})
 		body.Parent = row
-		table.insert(rows, { row = row, body = body, text = text, line = line })
+		table.insert(rows, { row = row, body = body, text = text, line = line, heading = false })
 	end
 
 	local function layout()
@@ -472,9 +503,22 @@ function Overlay.notes(options: { title: string, subtitle: string, bullets: { st
 			return
 		end
 		local heights = {}
+		local gaps = {}
+		local gap = (rows[1] and rows[1].body.TextSize or 16) * 0.9
 		local total = 0
 		for index, entry in rows do
 			local size = entry.body.TextSize
+			gaps[index] = if index == 1
+				then 0
+				elseif entry.heading then gap * 1.8
+				elseif rows[index - 1].heading then gap * 0.3
+				else gap
+			total += gaps[index]
+			if entry.heading then
+				heights[index] = size * 1.6
+				total += heights[index]
+				continue
+			end
 			local ok, bounds = pcall(
 				TextService.GetTextSize,
 				TextService,
@@ -487,18 +531,16 @@ function Overlay.notes(options: { title: string, subtitle: string, bullets: { st
 			heights[index] = (textHeight + size * 0.3) / 0.9
 			total += heights[index]
 		end
-		local gap = (rows[1] and rows[1].body.TextSize or 16) * 0.9
-		total += gap * math.max(0, #rows - 1)
 		local inner = width - list.ScrollBarThickness
 		list.CanvasSize = UDim2.fromOffset(0, total)
 		local y = 0
 		for index, entry in rows do
 			local line = entry.line
 			if line then
-				line.Position = UDim2.fromOffset(math.floor(inner * 0.1), math.floor(y + gap / 2))
+				line.Position = UDim2.fromOffset(math.floor(inner * 0.1), math.floor(y + gaps[index] / 2))
 				line.Size = UDim2.fromOffset(math.floor(inner * 0.8), 1)
-				y += gap
 			end
+			y += gaps[index]
 			entry.row.Position = UDim2.fromOffset(0, math.floor(y))
 			entry.row.Size = UDim2.fromOffset(inner, math.ceil(heights[index]))
 			y += heights[index]

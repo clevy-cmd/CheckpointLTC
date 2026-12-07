@@ -41,6 +41,10 @@ const summaryColumns = `
       AND a.revision > COALESCE((SELECT s.revision FROM seen s WHERE s.list_id = l.id AND s.user_id = ?1), l.revision)) AS unseen`;
 
 export async function home(_request: Request, env: Env, caller: Caller): Promise<Response> {
+  return json(await homePayload(env, caller));
+}
+
+export async function homePayload(env: Env, caller: Caller) {
   const [mine, assigned, opened] = await env.DB.batch<SummaryRow>([
     env.DB.prepare(
       `SELECT ${summaryColumns} FROM lists l
@@ -66,11 +70,11 @@ export async function home(_request: Request, env: Env, caller: Caller): Promise
         ORDER BY vi.opened_at DESC`,
     ).bind(caller.userId),
   ]);
-  return json({
+  return {
     mine: mine.results.map(summary),
     assigned: assigned.results.map(summary),
     opened: opened.results.map(summary),
-  });
+  };
 }
 
 async function requireListRoom(env: Env, userId: number): Promise<void> {
@@ -224,22 +228,45 @@ const itemEventKinds = new Set([
 ]);
 
 export async function listChanges(request: Request, env: Env, caller: Caller, listId: string): Promise<Response> {
-  const access = await requireRole(env, listId, caller.userId, "viewer");
   const sinceParam = new URL(request.url).searchParams.get("since") ?? "";
   if (!/^\d{1,15}$/.test(sinceParam)) throw new ApiError("bad_request", "since must be a revision number.");
-  const since = Number(sinceParam);
+  return json(await changesPayload(env, caller.userId, listId, Number(sinceParam)));
+}
+
+export async function presenceOn(env: Env, listId: string, userId: number) {
+  const rows = await env.DB.prepare(
+    "SELECT user_id, item_id, place_id, updated_at FROM presence WHERE list_id = ? AND user_id <> ? AND updated_at > ?",
+  )
+    .bind(listId, userId, Date.now() - limits.presenceTtlMs)
+    .all<{ user_id: number; item_id: string | null; place_id: number | null; updated_at: number }>();
+  if (rows.results.length === 0) return [];
+  const names = await usersById(env, rows.results.map((r) => r.user_id));
+  return rows.results.map((r) => ({
+    userId: r.user_id,
+    name: names.get(r.user_id)?.name ?? null,
+    displayName: names.get(r.user_id)?.displayName ?? null,
+    itemId: r.item_id,
+    placeId: r.place_id,
+    updatedAt: r.updated_at,
+  }));
+}
+
+export async function changesPayload(env: Env, userId: number, listId: string, since: number): Promise<Record<string, unknown>> {
+  const access = await requireRole(env, listId, userId, "viewer");
   const current = access.list.revision;
-  if (since === current) return json({ mode: "none", revision: current, role: access.role });
+  if (since === current) {
+    return { mode: "none", revision: current, role: access.role, presence: await presenceOn(env, listId, userId) };
+  }
 
   const events = await env.DB.prepare(
     "SELECT revision, kind, item_id, actor_id FROM activity WHERE list_id = ? AND revision > ? ORDER BY id ASC",
   )
     .bind(listId, since)
     .all<{ revision: number; kind: string; item_id: string | null; actor_id: number }>();
-  const othersChanged = events.results.some((e) => e.actor_id !== caller.userId);
+  const othersChanged = events.results.some((e) => e.actor_id !== userId);
   const full = async () => {
-    const payload = (await (await getListPayload(env, listId, caller.userId)).json()) as Record<string, unknown>;
-    return json({ ...payload, othersChanged });
+    const payload = (await (await getListPayload(env, listId, userId)).json()) as Record<string, unknown>;
+    return { ...payload, othersChanged };
   };
   if (since > current || current - since > limits.activityPerList) return full();
 
@@ -256,14 +283,15 @@ export async function listChanges(request: Request, env: Env, caller: Caller, li
     .all<ItemRow & { comment_count: number }>();
   const live = rows.results.filter((r) => r.deleted_at === null);
   const liveIds = new Set(live.map((r) => r.id));
-  return json({
+  return {
     mode: "delta",
     revision: current,
     role: access.role,
     items: live.map((r) => ({ ...itemJson(r), commentCount: r.comment_count })),
     removed: ids.filter((id) => !liveIds.has(id)),
     othersChanged,
-  });
+    presence: await presenceOn(env, listId, userId),
+  };
 }
 
 export async function getListPayload(env: Env, listId: string, userId: number, status = 200): Promise<Response> {
@@ -508,16 +536,29 @@ export async function markSeen(request: Request, env: Env, caller: Caller, listI
 
 export async function putPresence(request: Request, env: Env, caller: Caller, listId: string): Promise<Response> {
   await requireRole(env, listId, caller.userId, "viewer");
-  const body = await readBody(request);
-  const itemId = body.itemId === undefined || body.itemId === null ? null : v.idText(body.itemId, "itemId");
-  const placeId = body.placeId === undefined || body.placeId === null ? null : v.userId(body.placeId, "placeId");
+  await savePresence(env, listId, caller.userId, readPresence(await readBody(request)));
+  return json({ ok: true });
+}
+
+export interface PresenceSpot {
+  itemId: string | null;
+  placeId: number | null;
+}
+
+export function readPresence(body: Record<string, unknown>): PresenceSpot {
+  return {
+    itemId: body.itemId === undefined || body.itemId === null ? null : v.idText(body.itemId, "itemId"),
+    placeId: body.placeId === undefined || body.placeId === null ? null : v.userId(body.placeId, "placeId"),
+  };
+}
+
+export async function savePresence(env: Env, listId: string, userId: number, spot: PresenceSpot): Promise<void> {
   await env.DB.prepare(
     `INSERT INTO presence (list_id, user_id, item_id, place_id, updated_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (list_id, user_id) DO UPDATE SET item_id = excluded.item_id, place_id = excluded.place_id, updated_at = excluded.updated_at`,
   )
-    .bind(listId, caller.userId, itemId, placeId, Date.now())
+    .bind(listId, userId, spot.itemId, spot.placeId, Date.now())
     .run();
-  return json({ ok: true });
 }
 
 export async function deletePresence(_request: Request, env: Env, caller: Caller, listId: string): Promise<Response> {

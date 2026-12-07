@@ -64,7 +64,7 @@ export async function submit(request: Request, env: Env, caller: Caller): Promis
   const steps = kind === "bug" ? v.optionalText(body.steps ?? null, "Steps to reproduce", limits.submissionBodyMaxLength) : null;
   const category = kind === "feedback" && body.category != null ? v.oneOf(body.category, "category", ["UI", "Feature", "Other"] as const) : null;
   const includeInfo = body.includeInfo === true;
-  const pluginVersion = includeInfo ? v.optionalText(request.headers.get("x-plugin-version") ?? null, "Plugin version", 20) : null;
+  const pluginVersion = includeInfo || kind === "feedback" ? v.optionalText(request.headers.get("x-plugin-version") ?? null, "Plugin version", 20) : null;
   const studioInfo = includeInfo ? v.optionalText(body.studioInfo ?? null, "Studio info", 500) : null;
   const uploadId = body.uploadId === undefined || body.uploadId === null ? null : v.idText(body.uploadId, "uploadId");
 

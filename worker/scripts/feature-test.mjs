@@ -258,6 +258,22 @@ console.log("\nPresence");
 check("editor says where they are", (await call(u.editor, "PUT", `/v1/lists/${listId}/presence`, { itemId: first.id, placeId: 1818 })).status === 200);
 const presence = (await call(u.owner, "GET", `/v1/lists/${listId}`)).data.presence;
 check("owner sees editor on that task", presence.some((p) => p.userId === ids.editor && p.itemId === first.id));
+check("an empty Luau table body is fine", (await call(u.editor, "PUT", `/v1/lists/${listId}/presence`, [])).status === 200);
+const quietRev = (await call(u.owner, "GET", `/v1/lists/${listId}`)).data.revision;
+const quiet = await call(u.owner, "GET", `/v1/lists/${listId}/changes?since=${quietRev}`);
+check("changes carry presence too", quiet.data.mode === "none" && quiet.data.presence.some((p) => p.userId === ids.editor), quiet.data);
+
+console.log("\nPoll");
+const polled = await call(u.owner, "POST", "/v1/poll", { listId, since: quietRev, presence: { itemId: first.id } });
+check("poll gives home, notifications and changes", polled.status === 200 && Array.isArray(polled.data.home.mine) && Array.isArray(polled.data.notifications.notifications) && polled.data.changes.mode === "none", polled.data);
+check("poll saved my presence", (await call(u.editor, "GET", `/v1/lists/${listId}`)).data.presence.some((p) => p.userId === ids.owner && p.itemId === first.id));
+await call(u.editor, "POST", "/v1/poll", { listId, presence: [] });
+check("poll takes an empty presence from an unpublished place", (await call(u.owner, "GET", `/v1/lists/${listId}`)).data.presence.some((p) => p.userId === ids.editor && p.itemId === null));
+const bare = await call(u.owner, "POST", "/v1/poll", []);
+check("poll without a list skips changes", bare.status === 200 && bare.data.changes === null, bare.data);
+const lost = await call(u.stranger, "POST", "/v1/poll", { listId, since: 0 });
+check("poll on a list I can't see still answers", lost.status === 200 && lost.data.changes.error.code === "not_found", lost.data);
+check("poll rejects a bad since", (await call(u.owner, "POST", "/v1/poll", { listId, since: -1 })).status === 400);
 
 console.log("\nTrash, undo and archive");
 const deleted = await call(u.editor, "DELETE", `/v1/items/${third.id}`);

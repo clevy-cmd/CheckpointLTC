@@ -7,7 +7,7 @@ local flavor: { [string]: any } = if flavorModule and flavorModule:IsA("ModuleSc
 
 local Config = {}
 
-Config.version = "1.1.2"
+Config.version = "1.1.3"
 Config.isTestBuild = flavor.isTestBuild == true
 Config.productName = flavor.productName or "CheckpointLTC"
 Config.toolbarName = flavor.toolbarName or "LTCLevTec"
@@ -33,6 +33,8 @@ Config.refresh = {
 	idleAfterSeconds = 180,
 	idleMultiplier = 4,
 	presenceSeconds = 60,
+	presenceCheckSeconds = 15,
+	presenceAloneSeconds = 140,
 	reminderCheckSeconds = 60,
 }
 
@@ -178,15 +180,26 @@ Config.rows = {
 }
 
 Config.whatsNew = {
-	version = "1.1.1",
+	version = "1.1.3",
 	items = {
-		"Give a task to more than one person. Pick Assigned to in the task, and pick someone again to take them off.",
-		"Auto assign. In a list's ••• menu, pick people that every new task on that list goes to. You can still change it on each task.",
-		"Split task. Turn one long task into a few, one per line. They stay in the same section, and Undo puts it back.",
-		"The task panel shows the whole task text. Collapse text shrinks it, and notes grow down instead of covering things.",
-		"Tasks in the list show up to 5 lines, with a thin line between them.",
-		"Every typing box has a send or save button now, and saving tells you Task updated.",
-		"Panels and banners don't let clicks through to what's behind them anymore.",
+		"Duplicate list works now. It used to fail with an error.",
+		"The people on a list now stay up to date while you have it open.",
+		"Backend optimizations so the plugin runs lighter.",
+	},
+	later = {
+		title = "Coming next",
+		items = {
+			"Dock it or float it. Pick whether CheckpointLTC sits in a Studio dock or floats like it does now.",
+			"Images on tasks. Attach a screenshot or picture to a task, and delete ones you don't need anymore.",
+			"Use CheckpointLTC from AI apps that support MCP. Ask them to make lists and add tasks for you.",
+			"Done tasks move to the bottom of their section.",
+			"Smoother drag and drop. Other tasks slide out of the way to show where yours will land.",
+			"Link first, type after. Linking something from Studio won't make the task right away, so you can type it out first.",
+			"Due dates stand out on the task itself, not just in the task panel.",
+			"Fixes for Collapse text in the list, typing boxes that stop growing after 5 or 6 lines, and a box left behind after assigning someone.",
+			"A fresh look across the plugin.",
+			"And more. Send your ideas from Settings › Support.",
+		},
 	},
 }
 

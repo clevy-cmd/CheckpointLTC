@@ -1,6 +1,7 @@
 --!strict
 
 local Selection = game:GetService("Selection")
+local UserInputService = game:GetService("UserInputService")
 
 local Actions = require(script.State.Actions)
 local App = require(script.Ui.App)
@@ -120,6 +121,7 @@ end).disconnect)
 
 local lastRefresh = os.clock()
 maid:give(widget:GetPropertyChangedSignal("Enabled"):Connect(function()
+	Actions.setPanelOpen(widget.Enabled)
 	bootIfNeeded()
 	local state = Store.get()
 	if
@@ -132,6 +134,7 @@ maid:give(widget:GetPropertyChangedSignal("Enabled"):Connect(function()
 		Actions.refresh(true)
 	end
 end))
+Actions.setPanelOpen(widget.Enabled)
 bootIfNeeded()
 
 local function interval(): number
@@ -146,18 +149,48 @@ local function interval(): number
 	return base
 end
 
+local presenceList: string? = nil
+local lastPresenceAt = 0
+
+local function presenceSpot(): { [string]: any }?
+	local state = Store.get()
+	if state.phase ~= "ready" or not widget.Enabled or not state.listId or not Client.hasSession() then
+		return nil
+	end
+	local item = state.drawerItemId
+	return {
+		itemId = if item and string.sub(item, 1, 5) ~= "temp:" then item else nil,
+		placeId = if game.PlaceId > 0 then game.PlaceId else nil,
+	}
+end
+
+local lastMouse: Vector2? = nil
+local function checkMouse()
+	local ok, mouse = pcall(UserInputService.GetMouseLocation, UserInputService)
+	if ok and mouse ~= lastMouse then
+		if lastMouse then
+			touched()
+		end
+		lastMouse = mouse
+	end
+end
+
 local lastUnseen = 0
 maid:give(task.spawn(function()
 	while true do
 		task.wait(5)
+		checkMouse()
 		local state = Store.get()
 		if booted and state.phase == "ready" and os.clock() - lastRefresh >= interval() then
 			lastRefresh = os.clock()
 			if widget.Enabled then
-				Actions.refresh(true)
+				local spot = presenceSpot()
+				if Actions.refresh(true, { presence = spot }) and spot then
+					presenceList = state.listId
+					lastPresenceAt = os.clock()
+				end
 			else
-				Actions.refreshHome(true)
-				Actions.loadNotifications()
+				Actions.refresh(true, { background = true })
 			end
 			task.wait(2)
 			local after = Store.get()
@@ -179,20 +212,20 @@ maid:give(task.spawn(function()
 	end
 end))
 
-local presenceItem: string? = nil
-local presenceList: string? = nil
 maid:give(task.spawn(function()
 	while true do
-		task.wait(Config.refresh.presenceSeconds)
-		local state = Store.get()
-		if state.phase == "ready" and widget.Enabled and state.listId and Client.hasSession() then
-			presenceList = state.listId
-			presenceItem = state.drawerItemId
-			Client.putPresence(
-				state.listId,
-				if presenceItem and string.sub(presenceItem, 1, 5) ~= "temp:" then presenceItem else nil,
-				if game.PlaceId > 0 then game.PlaceId else nil
-			)
+		task.wait(Config.refresh.presenceCheckSeconds)
+		local spot = presenceSpot()
+		local listId = Store.get().listId
+		if spot and listId then
+			local gap = if Actions.pollSupported()
+				then Config.refresh.presenceAloneSeconds
+				else Config.refresh.presenceSeconds
+			if os.clock() - lastPresenceAt >= gap then
+				presenceList = listId
+				lastPresenceAt = os.clock()
+				Client.putPresence(listId, spot.itemId, spot.placeId)
+			end
 		elseif presenceList and Client.hasSession() then
 			Client.clearPresence(presenceList)
 			presenceList = nil

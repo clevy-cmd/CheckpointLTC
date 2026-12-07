@@ -19,6 +19,10 @@ export function notify(
 }
 
 export async function listNotifications(_request: Request, env: Env, caller: Caller): Promise<Response> {
+  return json(await notificationsPayload(env, caller));
+}
+
+export async function notificationsPayload(env: Env, caller: Caller) {
   const rows = await env.DB.prepare(
     `SELECT n.id, n.list_id, n.item_id, n.actor_id, n.kind, n.data, n.created_at, n.read_at, l.title AS list_title
        FROM notifications n JOIN lists l ON l.id = n.list_id
@@ -37,7 +41,7 @@ export async function listNotifications(_request: Request, env: Env, caller: Cal
       read_at: number | null;
       list_title: string;
     }>();
-  return json({
+  return {
     notifications: rows.results.map((r) => ({
       id: r.id,
       listId: r.list_id,
@@ -50,7 +54,7 @@ export async function listNotifications(_request: Request, env: Env, caller: Cal
       read: r.read_at !== null,
     })),
     unread: rows.results.filter((r) => r.read_at === null).length,
-  });
+  };
 }
 
 export async function readNotifications(request: Request, env: Env, caller: Caller): Promise<Response> {
