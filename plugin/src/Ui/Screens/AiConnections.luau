@@ -229,12 +229,16 @@ function AiConnections.build(add: (GuiObject, any) -> (), maid: any)
 	end
 	heading(if #active == 0 then "Connect your AI" else "Connect another AI")
 	if #active == 0 or fold("ai:connect", "Show the steps", "Hide the steps") then
+		note(
+			"Choose one connection method. Use browser sign in below if your app supports OAuth, or choose Use a personal key instead for token or header fields. You do not need both."
+		)
 		step("1. Add CheckpointLTC to your AI app")
 		button("Copy server URL", function()
-			AiConnections.showText("Staging MCP server", Config.apiBaseUrl .. "/mcp")
+			AiConnections.showText("MCP server URL", Config.apiBaseUrl .. "/mcp")
 		end, "primary")
 		guide("ai:setupUrl", "How to add it", "Hide how to add it", {
-			"In your AI app, add a custom connector or MCP server and paste this URL. Choose OAuth if it asks how to sign in.",
+			"In your AI app, add a custom connector or MCP server using Streamable HTTP and paste this URL.",
+			"For browser sign in, choose OAuth. If your app shows token or header fields instead, use a personal key and follow its copy instructions here.",
 			"The app then opens a CheckpointLTC page in your browser showing a sign in code. Keep that page open.",
 		})
 		step("2. Approve the sign in code")
@@ -253,7 +257,7 @@ function AiConnections.build(add: (GuiObject, any) -> (), maid: any)
 		})
 		if fold("ai:personal", "Use a personal key instead", "Hide personal keys") then
 			note(
-				"Only for AI tools that cannot sign in with OAuth, such as your own scripts. Claude and ChatGPT do not need one."
+				"Use this when your AI app accepts a Bearer token or Authorization header. Choose permissions once, then copy the server URL and the matching credential value. No browser sign in is needed."
 			)
 			note("The key is shown once and works like a password. You can change its permissions or revoke it here.")
 			button("Create a personal key", function()

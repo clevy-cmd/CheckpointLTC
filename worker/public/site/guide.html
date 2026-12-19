@@ -5,13 +5,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CheckpointLTC guide · Every button, menu and setting</title>
-<meta name="description" content="The complete CheckpointLTC guide for Roblox Studio. Every button, menu, setting and limit in version 1.2.0, with real screenshots and a worked TODO example. Read it here or download the PDF.">
+<meta name="description" content="The complete CheckpointLTC guide for Roblox Studio. Every button, menu, setting and limit in version 1.2.2, with real screenshots and a worked TODO example. Read it here or download the PDF.">
 <link rel="canonical" href="https://checkpointltc.ltclevtec.com/guide">
 <meta name="theme-color" content="#060c18">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="CheckpointLTC">
 <meta property="og:title" content="The complete CheckpointLTC guide">
-<meta property="og:description" content="Every button, menu, setting and limit in CheckpointLTC 1.2.0, with real screenshots and a worked example. Read it in your browser or download the 65 page PDF.">
+<meta property="og:description" content="Every button, menu, setting and limit in CheckpointLTC 1.2.2, with real screenshots and a worked example. Read it in your browser or download the 66 page PDF.">
 <meta property="og:url" content="https://checkpointltc.ltclevtec.com/guide">
 <meta property="og:image" content="https://checkpointltc.ltclevtec.com/site/og-guide.jpg">
 <meta property="og:image:width" content="1200">
@@ -19,7 +19,7 @@
 <meta property="og:image:alt" content="The complete CheckpointLTC guide">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="The complete CheckpointLTC guide">
-<meta name="twitter:description" content="Every button, menu, setting and limit in CheckpointLTC 1.2.0.">
+<meta name="twitter:description" content="Every button, menu, setting and limit in CheckpointLTC 1.2.2.">
 <meta name="twitter:image" content="https://checkpointltc.ltclevtec.com/site/og-guide.jpg">
 <link rel="icon" type="image/png" href="/site/icon.png">
 <link rel="preload" href="/site/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
@@ -54,7 +54,7 @@
           <a class="button primary" href="/guide.pdf" download="CheckpointLTC Guide.pdf">Download the PDF</a>
           <a class="button" href="/guide.pdf" target="_blank" rel="noopener">Open it in a new tab</a>
         </div>
-        <p class="fine">65 pages · Updated screenshots and full AI instructions in the PDF · Free to save and share</p>
+        <p class="fine">66 pages · Updated screenshots and full AI instructions in the PDF · Free to save and share</p>
       </div>
       <figure class="shot hero-shot"><img src="/site/shots/list.webp" alt="The CheckpointLTC list view with the Game launch checklist" width="925" height="694" fetchpriority="high"></figure>
     </div>
@@ -133,7 +133,13 @@
         <section id="version-1-2">
           <h2>New in 1.2.0</h2>
           <h3>AI connections</h3>
-          <p>Open AI connections using the AI button at the top of the plugin or from Settings. Choose Copy server URL and add that address to an AI app that supports MCP. Start connecting in the app, then return to the plugin and choose Approve AI sign in. Review the app, list access and every permission before allowing the connection. Return to the browser and continue.</p>
+          <p>Open AI connections using the AI button at the top of the plugin or from Settings. Choose one method: browser sign in with OAuth, or a personal key. You do not need both.</p>
+          <h3>Browser sign in</h3>
+          <p>Choose Copy server URL and add that address to an AI app that supports MCP, using Streamable HTTP and OAuth. The app opens a CheckpointLTC browser page with a code. In the plugin, choose Approve AI sign in and enter that code. Review the app, lists and permissions before allowing the connection. Return to the browser and continue.</p>
+          <h3>Personal key</h3>
+          <p>Choose Use a personal key instead, then Create a personal key. Name it, choose its permissions and lists, review and allow it. Keep the final page open while you add a custom MCP server in your AI app using Streamable HTTP. Copy MCP server URL into the URL field.</p>
+          <p>If your app has a Bearer token field, paste the key from For a Bearer token field without adding anything. If it has Headers fields, copy Header name into Key or Name and copy the complete Authorization header value into Value. That value already includes Bearer and the space. Paste it exactly as copied. Use one option, not both.</p>
+          <p>Bearer token env var expects an environment variable name, not your key. Leave it and Headers from environment variables empty when using regular Headers. Save in your AI app, enable the MCP in a new chat if needed, then ask it to show your CheckpointLTC lists. Your chosen permissions already apply. Do not approve another sign in or create a second connection for this key. Keep the key out of chat, screenshots and recordings.</p>
           <p>Each connection has its own permission toggles. You can limit it to selected lists, pause it or revoke it. Sensitive actions ask for approval in Studio. Pair Studio only if you want the app to work with the open plugin and the Studio information you allow.</p>
           <p>Choose Watch AI connection video to open a window with a selectable link. Copy it, paste it into your browser and press Enter. The page at <a href="/ai-video">checkpointltc.ltclevtec.com/ai-video</a> says Video coming soon until the recording is ready.</p>
           <h3>Docking and offline work</h3>

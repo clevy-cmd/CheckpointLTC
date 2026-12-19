@@ -4,7 +4,7 @@ import { randomUUID, randomBytes, createHash } from "node:crypto";
 
 const base = process.env.mcpTestOrigin || "http://localhost:8788";
 if (!/^http:\/\/(localhost|127\.0\.0\.1):8788$/.test(base) && base !== "https://checkpointltc-staging.clevy-236.workers.dev") throw new Error("Tests only target isolated local data or staging.");
-const buildKey = readFileSync(new URL("../../private/staging-key.txt", import.meta.url), "utf8").trim();
+const buildKey = readFileSync(new URL("../../private/credentials/staging-key.txt", import.meta.url), "utf8").trim();
 let passed = 0;
 let rpcId = 0;
 const createdLists = [];
@@ -252,8 +252,8 @@ async function main() {
   check("limits do not disclose raw credentials", !JSON.stringify(usage).includes(ca.key));
   const activity = await tool(ca, "getMcpActivity");
   check("audit omits task and credential content", !JSON.stringify(activity).includes(text) && !JSON.stringify(activity).includes(ca.key));
-  writeFileSync(new URL("../../private/mcpTestResults.json", import.meta.url), JSON.stringify({ origin: base, passed, at: new Date().toISOString(), toolCount: catalog.data.result.tools.length }, null, 2));
-  writeFileSync(new URL(`../../private/mcpTestResults${base.startsWith("https") ? "Staging" : "Local"}.json`, import.meta.url), JSON.stringify({ origin: base, passed, at: new Date().toISOString(), toolCount: catalog.data.result.tools.length }, null, 2));
+  writeFileSync(new URL("../../private/reports/2026-12-19/mcp/mcpTestResults.json", import.meta.url), JSON.stringify({ origin: base, passed, at: new Date().toISOString(), toolCount: catalog.data.result.tools.length }, null, 2));
+  writeFileSync(new URL(`../../private/reports/2026-12-19/mcp/mcpTestResults${base.startsWith("https") ? "Staging" : "Local"}.json`, import.meta.url), JSON.stringify({ origin: base, passed, at: new Date().toISOString(), toolCount: catalog.data.result.tools.length }, null, 2));
 }
 
 try {

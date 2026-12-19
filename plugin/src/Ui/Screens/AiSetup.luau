@@ -3,6 +3,7 @@
 local Client = require(script.Parent.Parent.Parent.Api.Client)
 local AiBridge = require(script.Parent.Parent.Parent.Studio.AiBridge)
 local AiPermissions = require(script.Parent.Parent.Parent.Studio.AiPermissions)
+local Config = require(script.Parent.Parent.Parent.Config)
 local Controls = require(script.Parent.Parent.Components.Controls)
 local GrowingTextBox = require(script.Parent.Parent.Components.GrowingTextBox)
 local Kit = require(script.Parent.Parent.Kit)
@@ -12,6 +13,7 @@ local Overlay = require(script.Parent.Parent.Components.Overlay)
 local Stack = require(script.Parent.Parent.Layout.Stack)
 local Store = require(script.Parent.Parent.Parent.State.Store)
 local Theme = require(script.Parent.Parent.Theme)
+local Typography = require(script.Parent.Parent.Typography)
 
 local AiSetup = {}
 
@@ -24,7 +26,7 @@ function AiSetup.open(personal: boolean)
 		props = { Size = UDim2.fromScale(1, 0.08), ZIndex = 113, Parent = card },
 	})
 	local progress = Kit.label({
-		text = "1 / 3   Sign in",
+		text = if personal then "1 / 3   Name the connection" else "1 / 3   Sign in",
 		role = "hint",
 		token = "accent",
 		props = { Position = UDim2.fromScale(0, 0.09), Size = UDim2.fromScale(1, 0.05), ZIndex = 113, Parent = card },
@@ -175,32 +177,65 @@ function AiSetup.open(personal: boolean)
 			end
 		end)
 	end
+	local function copyField(name: string, text: string)
+		local field = Kit.surface("input", { Name = name .. "Field", ZIndex = 114 }, {})
+		local input = Kit.create("TextBox", {
+			Name = name,
+			Text = text,
+			TextEditable = false,
+			ClearTextOnFocus = false,
+			TextScaled = false,
+			TextWrapped = true,
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			ZIndex = 115,
+			Parent = field,
+		}, { Kit.padding(0.05) })
+		Typography.apply(input, "body")
+		Theme.bind(input, "TextColor3", "text")
+		stack:add(field, function(designWidth: number, width: number?)
+			local height = math.max(
+				designWidth / (Kit.rows.field / 1.8),
+				Measure.height(text, "body", (width or designWidth) * 0.9) + Typography.lineHeight("body") * 0.6
+			)
+			return designWidth / height
+		end)
+	end
+	local function serverAddress()
+		note("MCP server URL", "body", "text")
+		copyField("McpServerUrl", Config.apiBaseUrl .. "/mcp")
+		note("Select and copy this address into your AI app's MCP server URL field.")
+	end
 	local function finish(result: any)
-		reset("3 / 3   Connected")
+		reset(if personal then "3 / 3   Ready to connect" else "3 / 3   Connected")
 		title.Text = if personal then "Your AI key is ready" else "Connection approved"
 		close.setText("Done")
-		note("Stays connected until you revoke it. You can pause or revoke access in AI connections.")
 		if personal then
 			note(
-				"Copy this key into your AI app's secure credential field. It is shown once. Keep it out of chat and screenshots."
+				"Add this server to your AI app using Streamable HTTP. The key is shown once. Keep it out of chat and screenshots."
 			)
-			local field = Kit.surface("input", { ZIndex = 114 }, {})
-			local input = Kit.create("TextBox", {
-				Name = "PersonalAiKey",
-				Text = result.key,
-				TextEditable = false,
-				ClearTextOnFocus = false,
-				TextScaled = true,
-				TextWrapped = true,
-				BackgroundTransparency = 1,
-				Size = UDim2.fromScale(1, 1),
-				ZIndex = 115,
-				Parent = field,
-			}, { Kit.padding(0.05) })
-			input.FontFace = title.FontFace
-			Theme.bind(input, "TextColor3", "text")
-			stack:add(field, Kit.rows.field / 1.8)
 		end
+		serverAddress()
+		if personal then
+			note("For a Bearer token field", "body", "text")
+			copyField("PersonalAiKey", result.key)
+			note("If your app has a Bearer token field, copy the key above into it without adding anything.")
+			note("For header fields", "body", "text")
+			note("Header name", "body", "text")
+			copyField("AuthorizationHeaderName", "Authorization")
+			note("Authorization header value", "body", "text")
+			copyField("AuthorizationHeaderValue", "Bearer " .. result.key)
+			note(
+				"Copy the header name and the complete value above into your app's Headers fields. The value already includes Bearer and the space. Do not add anything."
+			)
+			note(
+				"Use either the Bearer token field or Headers, not both. Bearer token env var means an environment variable name, not your key. Leave that field empty when using Headers."
+			)
+			note(
+				"Save the connection in your AI app. Your chosen permissions already apply. Do not use Approve AI sign in for this key or create another connection."
+			)
+		end
+		note("Stays connected until you revoke it. You can pause or revoke access in AI connections.")
 		note(
 			if personal
 				then "1. Save the key in your AI app and connect."
@@ -324,10 +359,11 @@ function AiSetup.open(personal: boolean)
 		stack:lock()
 		stack.frame.CanvasPosition = scroll
 	end
+	serverAddress()
 	note(
 		if personal
-			then "Give this connection a name. Store its key only in your AI app's secure credential field."
-			else "Enter the code shown on the CheckpointLTC page you opened from your own AI app."
+			then "Use this when your AI app accepts a Bearer token or Authorization header. Name the connection, choose its access, then copy the server URL and the matching credential value into your app. No browser sign in is needed."
+			else "Use this only if you chose OAuth or browser sign in in your AI app. Enter the code shown on the CheckpointLTC browser page. Personal key connections do not need this step."
 	)
 	local slot = Kit.frame({ ZIndex = 114 })
 	local field = GrowingTextBox.new({

@@ -7,7 +7,7 @@ local flavor: { [string]: any } = if flavorModule and flavorModule:IsA("ModuleSc
 
 local Config = {}
 
-Config.version = "1.2.0"
+Config.version = "1.2.2"
 Config.isTestBuild = flavor.isTestBuild == true
 Config.productName = flavor.productName or "CheckpointLTC"
 Config.toolbarName = flavor.toolbarName or "LTCLevTec"
@@ -186,8 +186,10 @@ Config.rows = {
 }
 
 Config.whatsNew = {
-	version = "1.2.0",
+	version = "1.2.2",
 	items = {
+		"AI setup now shows a copyable MCP server URL, personal key and complete Authorization header value, with separate instructions for personal keys and browser sign in.",
+		"Server URLs and keys wrap clearly in narrow windows and Studio docks.",
 		"Dock it or float it. Pick whether CheckpointLTC sits in a Studio dock or floats, from the command bar or Settings.",
 		"Keep working when offline. Turn it on in Settings, and tasks you add or change save on this computer and sync once my server is back.",
 		"Use CheckpointLTC from AI apps that support MCP. Connect one from the AI page, pick what it can do, and approve it.",
