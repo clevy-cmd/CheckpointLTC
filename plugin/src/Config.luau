@@ -7,7 +7,7 @@ local flavor: { [string]: any } = if flavorModule and flavorModule:IsA("ModuleSc
 
 local Config = {}
 
-Config.version = "1.1.3"
+Config.version = "1.2.0"
 Config.isTestBuild = flavor.isTestBuild == true
 Config.productName = flavor.productName or "CheckpointLTC"
 Config.toolbarName = flavor.toolbarName or "LTCLevTec"
@@ -19,6 +19,7 @@ Config.apiBaseUrl = flavor.apiBaseUrl or "https://checkpointltc.ltclevtec.com"
 Config.quickLogin = flavor.quickLogin == true
 Config.buildKey = flavor.buildKey
 Config.guideUrl = Config.apiBaseUrl .. "/guide.pdf"
+Config.aiVideoUrl = Config.apiBaseUrl .. "/ai-video"
 
 Config.network = {
 	timeoutSeconds = 12,
@@ -45,8 +46,7 @@ Config.interaction = {
 	resizeSettleSeconds = 0.15,
 	drawerSeconds = 0.18,
 	counterFromFraction = 0.8,
-	maxInputLines = 6,
-	maxFillLines = 14,
+	minGrowLines = 3,
 	titleCollapsedLines = 2,
 }
 
@@ -65,8 +65,12 @@ Config.fallbackLimits = {
 Config.widget = {
 	defaultWidth = 420,
 	defaultHeight = 620,
-	minWidth = 280,
+	minWidth = 220,
 	minHeight = 360,
+	readyMinHeight = 140,
+	shortHeight = 330,
+	dockMinWidth = 240,
+	dockMinHeight = 200,
 	sidebarBreakpoint = 560,
 }
 
@@ -124,6 +128,7 @@ Config.icons = {
 	assigned = "rbxassetid://132417594559643",
 	search = "rbxassetid://113019725398371",
 	settings = "rbxassetid://106489534539003",
+	ai = "rbxassetid://73726990934813",
 	bell = "rbxassetid://107266371473658",
 	more = "",
 	sidebar = "",
@@ -147,6 +152,7 @@ Config.glyphs = {
 	attach = "📎",
 	comment = "💬",
 	inbox = "📥",
+	ai = "✨",
 }
 
 Config.fonts = {
@@ -180,24 +186,25 @@ Config.rows = {
 }
 
 Config.whatsNew = {
-	version = "1.1.3",
+	version = "1.2.0",
 	items = {
-		"Duplicate list works now. It used to fail with an error.",
-		"The people on a list now stay up to date while you have it open.",
-		"Backend optimizations so the plugin runs lighter.",
+		"Dock it or float it. Pick whether CheckpointLTC sits in a Studio dock or floats, from the command bar or Settings.",
+		"Keep working when offline. Turn it on in Settings, and tasks you add or change save on this computer and sync once my server is back.",
+		"Use CheckpointLTC from AI apps that support MCP. Connect one from the AI page, pick what it can do, and approve it.",
+		"Done tasks gather in their own Done group at the bottom of each section. Fold it away or hide done tasks from the filters.",
+		"Smoother drag and drop. Other tasks slide out of the way to show where yours will land.",
+		"Link first, type after. Linking something from Studio no longer makes the task right away, so you can type it out first.",
+		"Due dates stand out on the task itself with a colored chip.",
+		"Opening a linked task selects what it links to in Studio and outlines it in the 3D view. You can turn this off in Settings.",
+		"Pick which layer the window sits on in Settings, so it stays above or below your other plugins.",
+		"Menus open inside the window and close the way you'd expect.",
+		"A roomier list header and cleaner buttons.",
+		"Fixes for Collapse text in the list, typing boxes that stopped growing after 5 or 6 lines, and a box left behind after assigning someone.",
 	},
 	later = {
-		title = "Coming next",
+		title = "Future updates",
 		items = {
-			"Dock it or float it. Pick whether CheckpointLTC sits in a Studio dock or floats like it does now.",
 			"Images on tasks. Attach a screenshot or picture to a task, and delete ones you don't need anymore.",
-			"Use CheckpointLTC from AI apps that support MCP. Ask them to make lists and add tasks for you.",
-			"Done tasks move to the bottom of their section.",
-			"Smoother drag and drop. Other tasks slide out of the way to show where yours will land.",
-			"Link first, type after. Linking something from Studio won't make the task right away, so you can type it out first.",
-			"Due dates stand out on the task itself, not just in the task panel.",
-			"Fixes for Collapse text in the list, typing boxes that stop growing after 5 or 6 lines, and a box left behind after assigning someone.",
-			"A fresh look across the plugin.",
 			"And more. Send your ideas from Settings › Support.",
 		},
 	},

@@ -4,11 +4,15 @@
   "main": "src/index.ts",
   "rules": [{ "type": "Data", "globs": ["**/*.png"], "fallthrough": true }],
   "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "7296341e380448548587f844a93e2a6c" }],
+  "durable_objects": { "bindings": [{ "name": "MCP_COORDINATOR", "class_name": "McpCoordinator" }] },
+  "migrations": [{ "tag": "mcpV1", "new_sqlite_classes": ["McpCoordinator"] }],
   "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "none", "run_worker_first": ["/media/*"] },
   "routes": [{ "pattern": "checkpointltc.ltclevtec.com", "custom_domain": true }],
   "workers_dev": true,
   "preview_urls": false,
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false }, "traces": { "enabled": false } },
   "d1_databases": [
     {
       "binding": "DB",
@@ -31,7 +35,9 @@
   "media": { "binding": "MEDIA" },
   "triggers": { "crons": ["17 * * * *"] },
   "vars": {
-    "latestPluginVersion": "1.1.3",
+    "mcpEnabled": "true",
+    "mcpWritesEnabled": "true",
+    "latestPluginVersion": "1.2.0",
     "minPluginVersion": "1.0.0",
     "requireVerification": "true",
     "publicOrigin": "https://checkpointltc.ltclevtec.com",

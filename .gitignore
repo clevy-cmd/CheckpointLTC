@@ -1,9 +1,16 @@
 node_modules/
 .wrangler/
 .dev.vars
+.dev.vars*
+private/
 .env*
 *.rbxm
 *.rbxmx
 sourcemap.json
 worker/worker-configuration.d.ts
 worker/wrangler.ci.json
+plugin/test/
+plugin/test.project.json
+worker/wrangler.staging.jsonc
+worker/src/staging.ts
+backups/

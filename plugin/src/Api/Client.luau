@@ -11,6 +11,8 @@ export type Result = Http.Result
 local Client = {}
 
 Client.null = Http.null
+Client.reached = Http.reached
+Client.unreachable = Http.unreachable
 
 local session = { userId = 0, key = nil :: string? }
 
@@ -41,6 +43,10 @@ end
 
 local function list(listId: string): string
 	return "/v1/lists/" .. seg(listId)
+end
+
+function Client.ai(method: string, path: string, fields: any?): Result
+	return authed(method, "/v1/mcp" .. path, fields, { attempts = 1 })
 end
 
 function Client.meta(): Result

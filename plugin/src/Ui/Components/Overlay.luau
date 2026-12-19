@@ -15,7 +15,6 @@ local layer: Frame? = nil
 local tooltipFrame: Frame? = nil
 local tooltipLabel: TextLabel? = nil
 local toastStack: Frame? = nil
-local pluginRef: Plugin? = nil
 local showTooltips = true
 local showHints = true
 local hints: { [TextLabel]: boolean } = setmetatable({}, { __mode = "k" }) :: any
@@ -26,8 +25,7 @@ local toastCounter = 0
 local floating: { [GuiObject]: { Instance } } = setmetatable({}, { __mode = "k" }) :: any
 local toastAnchor: (() -> number?)? = nil
 
-function Overlay.mount(root: GuiObject, plugin: Plugin, maid: Maid.Maid)
-	pluginRef = plugin
+function Overlay.mount(root: GuiObject, maid: Maid.Maid)
 	local frame = Kit.frame({ Name = "Overlay", ZIndex = 100, Parent = root })
 	layer = frame
 
@@ -248,15 +246,12 @@ function Overlay.toast(kind: string, text: string, action: ToastAction?)
 	})
 	message.Parent = card
 	local close = Kit.hitbox({
-		Text = "×",
 		Position = UDim2.fromScale(0.92, 0),
 		Size = UDim2.fromScale(0.08, 1),
 		ZIndex = 133,
 		Parent = card,
 	})
-	Theme.bind(close, "TextColor3", "subtext")
-	close.TextScaled = false
-	close.TextSize = message.TextSize + 4
+	Kit.icon(Config.icons.close, "subtext", { ZIndex = 134, Parent = close })
 	local alive = true
 	local function dismiss()
 		if alive then
@@ -295,6 +290,29 @@ function Overlay.toast(kind: string, text: string, action: ToastAction?)
 	task.delay(Config.interaction.toastSeconds + (if action then 7 else 0), dismiss)
 end
 
+local function holdScrolling(maid: Maid.Maid, keep: Instance)
+	local host = layer and layer.Parent
+	if not host then
+		return
+	end
+	local paused: { ScrollingFrame } = {}
+	local function pause(item: Instance)
+		if item:IsA("ScrollingFrame") and item.ScrollingEnabled and not item:IsDescendantOf(keep) then
+			item.ScrollingEnabled = false
+			table.insert(paused, item)
+		end
+	end
+	for _, item in host:GetDescendants() do
+		pause(item)
+	end
+	maid:give(host.DescendantAdded:Connect(pause))
+	maid:give(function()
+		for _, item in paused do
+			item.ScrollingEnabled = true
+		end
+	end)
+end
+
 local function closeModal()
 	modalRoot = nil
 	if modalMaid then
@@ -330,9 +348,24 @@ local function under(frame: GuiObject, point: Vector2): boolean
 		and point.Y <= position.Y + size.Y
 end
 
+local mouseSource: (() -> Vector2)? = nil
+
+function Overlay.setMouseSource(source: () -> Vector2)
+	mouseSource = source
+end
+
 function Overlay.mouse(): Vector2
+	if mouseSource then
+		return mouseSource()
+	end
 	local inset = GuiService:GetGuiInset()
 	return UserInputService:GetMouseLocation() - inset
+end
+
+function Overlay.hideTooltip()
+	if tooltipFrame then
+		tooltipFrame.Visible = false
+	end
 end
 
 function Overlay.isCovered(target: Instance): boolean
@@ -372,6 +405,7 @@ function Overlay.modalCard(heightScale: number): (Frame, Maid.Maid)
 	local blocker = Kit.hitbox({ ZIndex = 111, Parent = dim })
 	maid:give(blocker.Activated:Connect(closeModal))
 	maid:give(dim)
+	holdScrolling(maid, dim)
 	local card = Kit.surface("canvas", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
@@ -556,10 +590,13 @@ export type ConfirmOptions = {
 	confirm: string,
 	danger: boolean?,
 	onConfirm: () -> (),
+	cancel: string?,
+	onCancel: (() -> ())?,
+	tall: boolean?,
 }
 
 function Overlay.confirm(options: ConfirmOptions)
-	local card, maid = Overlay.modalCard(0.34)
+	local card, maid = Overlay.modalCard(if options.tall then 0.5 else 0.34)
 	local title = Kit.label({
 		text = options.title,
 		role = "title",
@@ -591,7 +628,12 @@ function Overlay.confirm(options: ConfirmOptions)
 		button.TextSize = body.TextSize
 		maid:give(button.Activated:Connect(onClick))
 	end
-	makeButton("Cancel", false, false, 0, closeModal)
+	makeButton(options.cancel or "Cancel", false, false, 0, function()
+		closeModal()
+		if options.onCancel then
+			options.onCancel()
+		end
+	end)
 	makeButton(options.confirm, options.danger == true, true, 0.52, function()
 		closeModal()
 		options.onConfirm()
@@ -606,12 +648,14 @@ export type PromptOptions = {
 	initial: string?,
 	maxLength: number,
 	readOnly: boolean?,
+	review: boolean?,
 	multiline: boolean?,
 	onConfirm: ((string) -> ())?,
 }
 
 function Overlay.prompt(options: PromptOptions)
 	local multiline = options.multiline == true
+	local compact = options.readOnly == true and options.review ~= true
 	local card, maid = Overlay.modalCard(if multiline then 0.66 else 0.4)
 	local titleHeight = if multiline then 0.11 else 0.18
 	local bodyHeight = if multiline then 0.14 else 0.22
@@ -622,9 +666,11 @@ function Overlay.prompt(options: PromptOptions)
 	local title = Kit.label({
 		text = options.title,
 		role = "title",
+		wrap = compact,
 		props = { Size = UDim2.fromScale(1, titleHeight), ZIndex = 113 },
 	})
 	title.Parent = card
+	local bodyLabel: TextLabel? = nil
 	if options.body then
 		local body = Kit.label({
 			text = options.body,
@@ -634,6 +680,7 @@ function Overlay.prompt(options: PromptOptions)
 			props = { Position = UDim2.fromScale(0, titleHeight), Size = UDim2.fromScale(1, bodyHeight), ZIndex = 113 },
 		})
 		body.Parent = card
+		bodyLabel = body
 	end
 	local field = Kit.surface("input", {
 		Position = UDim2.fromScale(0, fieldTop),
@@ -641,6 +688,7 @@ function Overlay.prompt(options: PromptOptions)
 		ZIndex = 113,
 		Parent = card,
 	}, {})
+	local fieldScroll = Kit.scroll({ ZIndex = 114, ScrollBarThickness = 4, Parent = field })
 	local input = Kit.create("TextBox", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
@@ -653,17 +701,61 @@ function Overlay.prompt(options: PromptOptions)
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = if multiline then Enum.TextYAlignment.Top else Enum.TextYAlignment.Center,
 		ZIndex = 114,
-		Parent = field,
+		Parent = fieldScroll,
 	}, { Kit.padding(if multiline then 0.03 else 0.05) })
 	input.FontFace = title.FontFace
 	input.TextSize = math.max(12, title.TextSize - 3)
 	Theme.bind(input, "TextColor3", "text")
 	Theme.bind(input, "PlaceholderColor3", "dim")
+	local function textHeight(text: string): number
+		local width = math.max(1, fieldScroll.AbsoluteSize.X * 0.9 - fieldScroll.ScrollBarThickness)
+		local ok, bounds = pcall(
+			TextService.GetTextSize,
+			TextService,
+			if text == "" then " " else text,
+			input.TextSize,
+			Enum.Font.BuilderSans,
+			Vector2.new(width, 100000)
+		)
+		return if ok then bounds.Y else input.TextSize
+	end
+	local function fitInput()
+		local view = fieldScroll.AbsoluteSize.Y
+		local needed = textHeight(input.Text) + input.TextSize * 1.2
+		if view > 0 and needed > view then
+			fieldScroll.CanvasSize = UDim2.fromOffset(0, needed)
+			input.Size = UDim2.new(1, 0, 0, needed)
+			input.TextYAlignment = Enum.TextYAlignment.Top
+		else
+			fieldScroll.CanvasSize = UDim2.fromScale(0, 0)
+			input.Size = UDim2.fromScale(1, 1)
+			input.TextYAlignment = if multiline then Enum.TextYAlignment.Top else Enum.TextYAlignment.Center
+		end
+	end
+	local function followCursor()
+		if fieldScroll.CanvasSize.Y.Offset <= 0 or input.CursorPosition < 1 then
+			return
+		end
+		local y = textHeight(string.sub(input.Text, 1, input.CursorPosition - 1))
+		local view = fieldScroll.AbsoluteSize.Y
+		local top = fieldScroll.CanvasPosition.Y
+		if y > top + view - input.TextSize then
+			fieldScroll.CanvasPosition = Vector2.new(0, y - view + input.TextSize * 1.6)
+		elseif y - input.TextSize < top then
+			fieldScroll.CanvasPosition = Vector2.new(0, math.max(0, y - input.TextSize * 1.6))
+		end
+	end
 	maid:give(input:GetPropertyChangedSignal("Text"):Connect(function()
 		if not options.readOnly and #input.Text > options.maxLength then
 			input.Text = string.sub(input.Text, 1, options.maxLength)
+			return
 		end
+		fitInput()
+		followCursor()
 	end))
+	maid:give(input:GetPropertyChangedSignal("CursorPosition"):Connect(followCursor))
+	maid:give(fieldScroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitInput))
+	task.defer(fitInput)
 	local function submit()
 		local text = string.match(input.Text, "^%s*(.-)%s*$") or ""
 		if options.readOnly then
@@ -683,6 +775,7 @@ function Overlay.prompt(options: PromptOptions)
 			submit()
 		end
 	end))
+	local promptButton: TextButton? = nil
 	local function makeButton(text: string, primary: boolean, x: number, width: number, onClick: () -> ())
 		local button = Kit.hitbox({
 			Text = text,
@@ -697,8 +790,17 @@ function Overlay.prompt(options: PromptOptions)
 		button.FontFace = title.FontFace
 		button.TextSize = input.TextSize
 		maid:give(button.Activated:Connect(onClick))
+		promptButton = button
 	end
-	if options.readOnly then
+	if options.readOnly and options.review then
+		makeButton("Cancel", false, 0, 0.48, closeModal)
+		makeButton(options.confirm, true, 0.52, 0.48, function()
+			closeModal()
+			if options.onConfirm then
+				options.onConfirm(options.initial or "")
+			end
+		end)
+	elseif options.readOnly then
 		makeButton(options.confirm, true, 0, 1, closeModal)
 		task.defer(function()
 			input:CaptureFocus()
@@ -712,32 +814,81 @@ function Overlay.prompt(options: PromptOptions)
 			input:CaptureFocus()
 		end)
 	end
-end
-
-export type MenuItem = { text: string, run: () -> (), danger: boolean? }
-
-local menuCounter = 0
-
-function Overlay.menu(items: { MenuItem })
-	local plugin = pluginRef
-	if not plugin or #items == 0 then
-		return
-	end
-	menuCounter += 1
-	local menu = plugin:CreatePluginMenu(Config.actionPrefix .. "Menu" .. menuCounter, "")
-	local byAction: { [PluginAction]: MenuItem } = {}
-	for index, item in items do
-		local action = menu:AddNewAction(Config.actionPrefix .. "Item" .. menuCounter .. "x" .. index, item.text)
-		byAction[action] = item
-	end
-	task.spawn(function()
-		local picked = menu:ShowAsync()
-		local item = if picked then byAction[picked] else nil
-		menu:Destroy()
-		if item then
-			item.run()
+	if compact then
+		title.TextTruncate = Enum.TextTruncate.None
+		local host = card.Parent :: GuiObject
+		local copyScroll = Kit.scroll({ ZIndex = 113, ScrollBarThickness = 4, Parent = card })
+		local copyContent = Kit.frame({ ZIndex = 113, Parent = copyScroll })
+		title.Parent = copyContent
+		field.Parent = copyContent
+		if bodyLabel then
+			bodyLabel.Parent = copyContent
 		end
-	end)
+		if promptButton then
+			promptButton.Parent = copyContent
+		end
+		local measuredWidth = 0
+		local function layoutCopy()
+			local hostHeight = host.AbsoluteSize.Y
+			local width = card.AbsoluteSize.X * 0.9
+			if hostHeight <= 0 or width <= 0 then
+				return
+			end
+			measuredWidth = card.AbsoluteSize.X
+			local function measured(text: string, size: number, available: number, font: Font): number
+				local params = Instance.new("GetTextBoundsParams")
+				params.Text = text
+				params.Size = size
+				params.Width = math.max(1, available)
+				params.Font = font
+				local ok, bounds = pcall(TextService.GetTextBoundsAsync, TextService, params)
+				params:Destroy()
+				return if ok then bounds.Y / 0.9 + size * 0.5 else size * 1.8
+			end
+			local titleSize = measured(options.title, title.TextSize, width * 0.9, title.FontFace)
+			local bodySize = if bodyLabel
+				then measured(options.body or "", bodyLabel.TextSize, width * 0.9, bodyLabel.FontFace)
+				else 0
+			if not card.Parent then
+				return
+			end
+			local gap = input.TextSize * 0.65
+			local buttonSize = input.TextSize * 2.4
+			local fieldSize = math.max(input.TextSize * 2.8, textHeight(input.Text) + input.TextSize * 1.2)
+			local fixed = titleSize + bodySize + buttonSize + gap * (if bodyLabel then 3 else 2)
+			local innerHeight = math.min(fixed + fieldSize, hostHeight * 0.78)
+			fieldSize = math.max(input.TextSize * 2, innerHeight - fixed)
+			innerHeight = fixed + fieldSize
+			local cardHeight = math.min(innerHeight / 0.92, hostHeight * 0.86)
+			local contentScale = innerHeight / (cardHeight * 0.92)
+			card.Size = UDim2.fromScale(0.88, cardHeight / hostHeight)
+			copyContent.Size = UDim2.fromScale(1, contentScale)
+			copyScroll.CanvasSize = UDim2.fromScale(0, if contentScale > 1 then contentScale else 0)
+			title.Size = UDim2.fromScale(1, titleSize / innerHeight)
+			local y = titleSize + gap
+			if bodyLabel then
+				bodyLabel.Position = UDim2.fromScale(0, y / innerHeight)
+				bodyLabel.Size = UDim2.fromScale(1, bodySize / innerHeight)
+				y += bodySize + gap
+			end
+			field.Position = UDim2.fromScale(0, y / innerHeight)
+			field.Size = UDim2.fromScale(1, fieldSize / innerHeight)
+			if promptButton then
+				promptButton.Position = UDim2.fromScale(0, (y + fieldSize + gap) / innerHeight)
+				promptButton.Size = UDim2.fromScale(1, buttonSize / innerHeight)
+			end
+			fitInput()
+		end
+		maid:give(host:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			task.defer(layoutCopy)
+		end))
+		maid:give(card:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			if math.abs(card.AbsoluteSize.X - measuredWidth) > 0.5 then
+				task.defer(layoutCopy)
+			end
+		end))
+		task.defer(layoutCopy)
+	end
 end
 
 function Overlay.layer(): Frame?
@@ -761,6 +912,7 @@ function Overlay.highlight(
 	Theme.bind(dim, "BackgroundColor3", "overlay")
 	Kit.hitbox({ ZIndex = 116, Parent = dim })
 	maid:give(dim)
+	holdScrolling(maid, dim)
 	if target and target.Parent then
 		local position, size = toLayer(target.AbsolutePosition, target.AbsoluteSize)
 		local ring = Kit.frame({ Position = position, Size = size, ZIndex = 117, Parent = frame })

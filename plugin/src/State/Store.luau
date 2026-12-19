@@ -16,7 +16,7 @@ export type View =
 	| "todo"
 	| "activity"
 	| "empty"
-export type SettingsTab = "preferences" | "hints" | "plan" | "support" | "devices"
+export type SettingsTab = "preferences" | "hints" | "plan" | "support" | "devices" | "ai"
 
 export type ListSummary = {
 	id: string,
@@ -56,6 +56,7 @@ export type Item = {
 	updatedBy: number?,
 	updatedAt: number?,
 	pending: boolean?,
+	waiting: boolean?,
 }
 
 export type Person = { userId: number, name: string?, displayName: string?, role: string? }
@@ -84,7 +85,19 @@ export type Detail = {
 	presence: { Person & { itemId: string?, placeId: number? } },
 }
 
+export type Display = {
+	panelMode: string,
+	taskLines: number,
+	folded: { [string]: boolean },
+	selectLinked: boolean,
+	layer: number,
+	offlineMode: boolean,
+}
+
+export type OfflineStatus = { down: boolean, waiting: number, syncing: boolean, conflicts: number }
+
 export type State = {
+	ai: any?,
 	phase: Phase,
 	userId: number,
 	environment: string,
@@ -96,6 +109,7 @@ export type State = {
 	busyMessage: string?,
 	me: any?,
 	prefs: { [string]: any },
+	display: Display,
 	names: { [number]: Person },
 	home: { mine: { ListSummary }, assigned: { ListSummary }, opened: { ListSummary } }?,
 	homeError: string?,
@@ -128,6 +142,7 @@ export type State = {
 	updateVersion: string?,
 	seenUpdate: string?,
 	lastChangeAt: number,
+	offline: OfflineStatus,
 }
 
 local defaultPrefs = {
@@ -154,9 +169,19 @@ local defaultPrefs = {
 	smallSize = 1,
 }
 
+local defaultDisplay: Display = {
+	panelMode = "float",
+	taskLines = 2,
+	folded = {},
+	selectLinked = true,
+	layer = 0,
+	offlineMode = false,
+}
+
 local Store = {}
 
 Store.defaultPrefs = defaultPrefs
+Store.defaultDisplay = defaultDisplay
 
 local state: State = {
 	phase = "booting",
@@ -169,6 +194,7 @@ local state: State = {
 	busyMessage = nil,
 	me = nil,
 	prefs = table.clone(defaultPrefs),
+	display = table.clone(defaultDisplay),
 	names = {},
 	home = nil,
 	homeError = nil,
@@ -200,6 +226,7 @@ local state: State = {
 	sidebarOpen = false,
 	updateVersion = nil,
 	lastChangeAt = 0,
+	offline = { down = false, waiting = 0, syncing = false, conflicts = 0 },
 }
 
 Store.changed = Signal.new() :: Signal.Signal<State>

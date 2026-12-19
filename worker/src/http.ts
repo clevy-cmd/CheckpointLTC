@@ -61,6 +61,10 @@ const baseHeaders = {
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
   "strict-transport-security": "max-age=63072000; includeSubDomains",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "permissions-policy": "geolocation=(), camera=(), microphone=()",
+  "cross-origin-opener-policy": "same-origin",
 };
 
 export function json(data: unknown, status = 200): Response {
@@ -74,7 +78,32 @@ export function errorResponse(err: ApiError): Response {
 export async function readBody(request: Request, maxBytes: number = limits.maxBodyBytes): Promise<Record<string, unknown>> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > maxBytes) throw new ApiError("bad_request", "Request body is too large.");
-  const raw = await request.text();
+  const reader = request.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (reader) {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) {
+          await reader.cancel();
+          throw new ApiError("too_large", "Request body is too large.");
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const raw = new TextDecoder().decode(bytes);
   if (raw.length === 0) return {};
   if (raw.length > maxBytes) throw new ApiError("bad_request", "Request body is too large.");
   let parsed: unknown;

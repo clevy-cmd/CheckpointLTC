@@ -19,10 +19,11 @@ export async function me(_request: Request, env: Env, caller: Caller): Promise<R
             (SELECT COUNT(*) FROM members m WHERE m.list_id = l.id) AS members,
             (SELECT COUNT(*) FROM assignments a WHERE a.list_id = l.id) AS assigned
        FROM lists l
-      WHERE l.owner_id = ? AND l.deleted_at IS NULL
+      WHERE l.owner_id = ?1 AND l.deleted_at IS NULL
+        AND (?2 IS NULL OR l.id IN (SELECT value FROM json_each(?2)))
       ORDER BY l.updated_at DESC`,
   )
-    .bind(caller.userId)
+    .bind(caller.userId, caller.listScope ?? null)
     .all<OwnedRow>();
   const ready = await cooldowns(env, caller.userId);
   const now = Date.now();

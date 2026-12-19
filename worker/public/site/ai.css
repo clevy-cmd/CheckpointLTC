@@ -1,0 +1,24 @@
+.ai-page main { max-width: 760px; margin: 0 auto; padding: 64px 32px 24px; }
+.ai-page .top { padding: 18px max(24px, calc((100vw - 960px) / 2)); }
+.ai-page h2 { font-family: var(--display); font-size: clamp(32px, 5vw, 48px); font-weight: 650; line-height: 1.1; letter-spacing: -.035em; margin: 0 0 16px; }
+.ai-page p { color: var(--body); line-height: 1.65; }
+.ai-page .ai-lead { font-size: 18px; margin-bottom: 28px; }
+.ai-steps { padding-left: 22px; color: var(--body); line-height: 1.7; }
+.ai-steps li { padding-left: 6px; margin: 10px 0; }
+.ai-steps b { color: var(--text); font-weight: 600; }
+.ai-code { padding: 25px 0; margin: 26px 0; background: var(--navy2); text-align: center; }
+.ai-code span { display: block; color: var(--sub); font-size: 11px; letter-spacing: .14em; }
+.ai-code strong { display: block; font-family: var(--mono); color: var(--text); font-size: clamp(21px, 4.5vw, 34px); font-weight: 550; letter-spacing: .04em; margin: 13px 0; overflow-wrap: anywhere; user-select: all; }
+.ai-code small { color: var(--sub); font-size: 12px; }
+.ai-access { margin: 26px 0; }
+.ai-access h3 { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
+.ai-access ul { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; list-style: none; }
+.ai-access li { background: var(--win2); color: var(--wintext); padding: 7px 12px; font-size: 13px; }
+.ai-access p, .ai-page .ai-hint { font-size: 13px; color: var(--sub); margin-top: 14px; }
+.ai-continue { display: flex; gap: 16px; align-items: center; justify-content: space-between; text-decoration: none; background: var(--blue); color: var(--navy); font-weight: 650; padding: 17px 20px; margin-top: 28px; line-height: 1.4; }
+.ai-continue:hover { background: #4fc8f0; }
+.ai-page a:focus-visible { outline: 2px solid var(--text); outline-offset: 5px; }
+.ai-page footer { display: flex; flex-wrap: wrap; gap: 18px; padding: 30px 0 8px; margin-top: 28px; border-top: 1px solid var(--line); color: var(--sub); font-size: 12px; }
+.ai-page footer span { margin-left: auto; }
+@media (max-width: 480px) { .ai-page main { padding: 36px 22px 20px; } .ai-page footer span { width: 100%; margin-left: 0; } }
+@media (prefers-reduced-motion: reduce) { .ai-page .grid { animation: none; } }

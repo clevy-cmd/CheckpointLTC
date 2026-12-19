@@ -1,13 +1,16 @@
 --!strict
 
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local Actions = require(script.Parent.Parent.State.Actions)
+local AiBridge = require(script.Parent.Parent.Studio.AiBridge)
+local AiConnections = require(script.Parent.Screens.AiConnections)
 local CommandBar = require(script.Parent.Components.CommandBar)
 local Config = require(script.Parent.Parent.Config)
 local Drawer = require(script.Parent.Screens.Drawer)
+local Dropdown = require(script.Parent.Components.Dropdown)
 local Kit = require(script.Parent.Kit)
-local Links = require(script.Parent.Parent.Studio.Links)
 local ListView = require(script.Parent.Screens.ListView)
 local Maid = require(script.Parent.Parent.Core.Maid)
 local Overlay = require(script.Parent.Components.Overlay)
@@ -33,16 +36,56 @@ export type Handle = {
 	startTour: () -> (),
 }
 
-function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject?, onClose: (() -> ())?): Handle
-	local background = Kit.surface("canvas", { Name = "CheckpointLTC", Parent = host or widget })
+function App.mount(
+	widget: any,
+	plugin: Plugin,
+	maid: Maid.Maid,
+	host: GuiObject?,
+	onClose: (() -> ())?,
+	setPanelMode: ((any) -> ())?,
+	stacking: any?
+): Handle
+	local viewport = Kit.scroll({
+		Name = "Viewport",
+		ScrollingDirection = Enum.ScrollingDirection.XY,
+		VerticalScrollBarInset = Enum.ScrollBarInset.None,
+		HorizontalScrollBarInset = Enum.ScrollBarInset.None,
+		ScrollBarThickness = 5,
+		Parent = host or widget,
+	})
+	maid:give(viewport)
+	local background = Kit.surface("canvas", { Name = "CheckpointLTC", Parent = viewport })
 	maid:give(background)
+	local function fitViewport()
+		local size = viewport.AbsoluteSize
+		if size.X <= 0 or size.Y <= 0 then
+			return
+		end
+		local width = Config.widget.minWidth
+		local height = if Store.get().phase == "ready" then Config.widget.readyMinHeight else Config.widget.minHeight
+		viewport.CanvasSize = UDim2.new(
+			if size.X < width then 0 else 1,
+			if size.X < width then width else 0,
+			if size.Y < height then 0 else 1,
+			if size.Y < height then height else 0
+		)
+	end
+	maid:give(viewport:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitViewport))
+	fitViewport()
 	maid:give(background:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 		Typography.setColumnWidth(math.min(background.AbsoluteSize.X, 640))
 	end))
 	Typography.setColumnWidth(math.min(background.AbsoluteSize.X, 640))
 
 	local lock = PixelLock.new(background, maid)
-	local ctx: any = { maid = maid, plugin = plugin, lock = lock, onClose = onClose }
+	local ctx: any = {
+		maid = maid,
+		plugin = plugin,
+		lock = lock,
+		onClose = onClose,
+		setPanelMode = setPanelMode,
+		stacking = stacking,
+	}
 
 	local titleBar = Shell.titleBar(ctx)
 	titleBar.root.Size = UDim2.fromScale(1, 0.075)
@@ -60,6 +103,74 @@ function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject
 		{ Position = UDim2.fromScale(0.7, 0), Size = UDim2.fromScale(0.3, 1), ZIndex = 61, Parent = brandRule }
 	)
 
+	local offlineBar = Kit.surface("card", { Visible = false, ZIndex = 59, Parent = background })
+	local offlineText = Kit.label({
+		text = "",
+		role = "hint",
+		token = "warning",
+		props = { Position = UDim2.fromScale(0.03, 0), Size = UDim2.fromScale(0.64, 1), ZIndex = 59 },
+	})
+	offlineText.Parent = offlineBar
+	local offlineButton = Kit.hitbox({
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(0.98, 0),
+		Size = UDim2.fromScale(0.3, 1),
+		ZIndex = 60,
+		Parent = offlineBar,
+	})
+	local offlineButtonText = Kit.label({
+		text = "",
+		role = "hint",
+		token = "accent",
+		align = Enum.TextXAlignment.Right,
+		noPeek = true,
+		props = { ZIndex = 60 },
+	})
+	offlineButtonText.Parent = offlineButton
+	local offlineAction: (() -> ())? = nil
+	maid:give(offlineButton.Activated:Connect(function()
+		if offlineAction then
+			offlineAction()
+		end
+	end))
+
+	local function plural(count: number, one: string, many: string): string
+		return string.format("%d %s", count, if count == 1 then one else many)
+	end
+
+	local function offlineLine(state: Store.State): (string?, string?, string, (() -> ())?)
+		local status = state.offline
+		if state.phase ~= "ready" then
+			return nil, nil, "subtext", nil
+		end
+		if status.conflicts > 0 then
+			return plural(status.conflicts, "task needs a choice", "tasks need a choice"),
+				"Review",
+				"warning",
+				function()
+					App.reviewConflicts()
+				end
+		end
+		if status.down and not RunService:IsRunning() and (state.display.offlineMode or status.waiting > 0) then
+			return if status.waiting > 0
+				then "Offline. " .. plural(status.waiting, "change", "changes") .. " waiting"
+				else "Offline. Changes save on this computer",
+				"Retry",
+				"warning",
+				Actions.syncNow
+		end
+		if status.syncing then
+			return "Syncing " .. plural(status.waiting, "change", "changes"), nil, "subtext", nil
+		end
+		if status.waiting > 0 then
+			return plural(status.waiting, "change", "changes") .. " waiting to sync",
+				"Sync now",
+				"subtext",
+				Actions.syncNow
+		end
+		return nil, nil, "subtext", nil
+	end
+
 	local bodyFrame =
 		Kit.frame({ Position = UDim2.fromScale(0, 0.078), Size = UDim2.fromScale(1, 0.922), Parent = background })
 	local sidebar = Shell.sidebar(ctx)
@@ -72,7 +183,7 @@ function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject
 	end))
 	Overlay.registerFloating(scrim, { sidebar.root })
 
-	Overlay.mount(background, plugin, maid)
+	Overlay.mount(background, maid)
 	Overlay.onHintsToggled(function()
 		lock:contentChanged()
 	end)
@@ -93,29 +204,26 @@ function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject
 			Actions.showView("todo")
 		end)
 	end
+	local listView: any
 	ctx.addFromSelection = function()
 		local state = Store.get()
 		if state.phase ~= "ready" or not state.detail then
 			Actions.toast("info", "Open a list first, then select something in the Explorer.")
 			return
 		end
-		local link, instance = Links.fromSelection()
-		if not link or not instance then
-			Actions.toast("warning", "Select a part, model or script in the Explorer first.")
-			return
+		if state.view ~= "list" then
+			Actions.showView("list")
 		end
-		Actions.addItem(
-			"Work on " .. instance.Name,
-			{ link = link, label = if instance:IsA("LuaSourceContainer") then "Scripting" else nil }
-		)
-		Actions.toast("success", "Added a task linked to " .. instance.Name .. ".")
+		task.defer(function()
+			listView.attachSelection()
+		end)
 	end
 	ctx.insertReportsModule = function(key: string)
 		local ok, message = ReportsModule.insert(key)
 		Actions.toast(if ok then "success" else "error", message)
 	end
 
-	local listView = ListView.new(ctx)
+	listView = ListView.new(ctx)
 	listView.root.Parent = main
 	local drawer = Drawer.new(ctx)
 	drawer.root.Parent = main
@@ -175,16 +283,45 @@ function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject
 			more = listView.menuButton,
 		}, force == true)
 	end
+	ctx.widget = widget
+	ctx.listView = listView
+	ctx.drawer = drawer
+	ctx.showAiText = AiConnections.showText
+	AiBridge.start(ctx, maid)
 
 	local lastAccent = ""
 	local lastHints, lastTooltips = true, true
 	local tourChecked = false
+	local lastReady = false
 
 	local function layout(state: Store.State): boolean
-		local narrow = background.AbsoluteSize.X < Config.widget.sidebarBreakpoint
+		local total = math.max(1, background.AbsoluteSize.Y)
+		local short = total < Config.widget.shortHeight
+		local barShare = Typography.lineHeight("label") * (if short then 1.5 else 2.1) / total
+		local ruleShare = math.max(2, Typography.lineHeight("hint") * 0.1) / total
+		titleBar.root.Size = UDim2.fromScale(1, barShare)
+		brandRule.Position = UDim2.fromScale(0, barShare)
+		brandRule.Size = UDim2.fromScale(1, ruleShare)
+		local line, action, token, run = offlineLine(state)
+		local stripShare = if line then Typography.lineHeight("hint") * 1.7 / total else 0
+		offlineBar.Visible = line ~= nil
+		offlineBar.Position = UDim2.fromScale(0, barShare + ruleShare)
+		offlineBar.Size = UDim2.fromScale(1, stripShare)
+		offlineText.Text = line or ""
+		Theme.bind(offlineText, "TextColor3", token)
+		offlineButton.Visible = action ~= nil
+		offlineButtonText.Text = action or ""
+		offlineAction = run
+		bodyFrame.Position = UDim2.fromScale(0, barShare + ruleShare + stripShare)
+		bodyFrame.Size = UDim2.fromScale(1, 1 - barShare - ruleShare - stripShare)
+		setup.root.Position = bodyFrame.Position
+		setup.root.Size = bodyFrame.Size
+		local width = math.max(1, background.AbsoluteSize.X)
+		local narrow = width < Config.widget.sidebarBreakpoint or short
 		if narrow then
-			sidebar.root.Size = UDim2.fromScale(0.78, 1)
-			sidebar.root.Position = UDim2.fromScale(if state.sidebarOpen then 0 else -0.8, 0)
+			local share = math.min(0.78, Config.widget.sidebarBreakpoint * 0.55 / width)
+			sidebar.root.Size = UDim2.fromScale(share, 1)
+			sidebar.root.Position = UDim2.fromScale(if state.sidebarOpen then 0 else -share, 0)
 			sidebar.root.Visible = state.sidebarOpen
 			scrim.Visible = state.sidebarOpen
 			main.Position = UDim2.fromScale(0, 0)
@@ -218,6 +355,10 @@ function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject
 		end
 
 		local ready = state.phase == "ready"
+		if ready ~= lastReady then
+			lastReady = ready
+			fitViewport()
+		end
 		local narrow = layout(state)
 		titleBar.render(state, narrow)
 		setup.root.Visible = not ready
@@ -296,8 +437,12 @@ function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject
 	maid:give(background.MouseLeave:Connect(function()
 		hovering = false
 	end))
-	maid:give(UserInputService.InputBegan:Connect(function(input, processed)
-		if not widget.Enabled then
+	local lastKeyAt = 0
+	local function onKey(input: InputObject, processed: boolean)
+		if not widget.Enabled or input.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+		if os.clock() - lastKeyAt < 0.05 then
 			return
 		end
 		local slash = input.KeyCode == Enum.KeyCode.Slash
@@ -305,12 +450,20 @@ function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject
 			and hovering
 			and UserInputService:GetFocusedTextBox() == nil
 		if slash and Store.get().phase == "ready" then
+			lastKeyAt = os.clock()
 			ctx.openCommandBar()
 		elseif input.KeyCode == Enum.KeyCode.Escape and not processed then
-			if Store.get().drawerItemId then
+			lastKeyAt = os.clock()
+			if Dropdown.isOpen() then
+				Dropdown.close()
+			elseif Store.get().drawerItemId then
 				Actions.openDrawer(nil)
 			end
 		end
+	end
+	maid:give(UserInputService.InputBegan:Connect(onKey))
+	maid:give(background.InputBegan:Connect(function(input)
+		onKey(input, UserInputService:GetFocusedTextBox() ~= nil)
 	end))
 
 	maid:give(widget:GetPropertyChangedSignal("Enabled"):Connect(function()
@@ -318,6 +471,7 @@ function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject
 			lock:open()
 			render(Store.get())
 		else
+			Dropdown.close()
 			lock:close()
 		end
 	end))
@@ -341,6 +495,50 @@ function App.mount(widget: any, plugin: Plugin, maid: Maid.Maid, host: GuiObject
 		end,
 		startTour = ctx.startTour,
 	}
+end
+
+local function clip(text: string): string
+	local flat = string.gsub(text, "%s+", " ")
+	if utf8.len(flat) and (utf8.len(flat) :: number) > 90 then
+		local cut = utf8.offset(flat, 88) or 88
+		return string.sub(flat, 1, cut - 1) .. "…"
+	end
+	return flat
+end
+
+function App.reviewConflicts()
+	local conflict = Actions.offlineConflicts()[1]
+	if not conflict then
+		return
+	end
+	local theirs = conflict.theirs
+	local textChanged = conflict.mine.text ~= nil
+	local mine = if textChanged then conflict.mine.text or "" else conflict.mine.notes or ""
+	local other = if textChanged then tostring(theirs.text or "") else tostring(theirs.notes or "")
+	local function next()
+		task.delay(0.25, App.reviewConflicts)
+	end
+	Overlay.confirm({
+		title = "Which version do you keep?",
+		body = string.format(
+			'While you were offline you changed %s to "%s". %s changed it to "%s".',
+			if textChanged then "a task" else "a task's notes",
+			clip(mine),
+			Store.shortName(theirs.updatedBy),
+			clip(if other == "" then "nothing" else other)
+		),
+		confirm = "Keep mine",
+		cancel = "Keep theirs",
+		tall = true,
+		onConfirm = function()
+			Actions.resolveConflict(conflict, true)
+			next()
+		end,
+		onCancel = function()
+			Actions.resolveConflict(conflict, false)
+			next()
+		end,
+	})
 end
 
 function App.openCommandBar(ctx: any)
@@ -383,7 +581,7 @@ function App.openCommandBar(ctx: any)
 		add("Search all lists", "Action", function()
 			Actions.showView("search")
 		end)
-		add("Add a task from my selection", "Action", ctx.addFromSelection)
+		add("Link my selection to a new task", "Action", ctx.addFromSelection)
 		add("Scan scripts for TODO comments", "Action", ctx.scanTodos)
 		add("Undo my last change", "Action", Actions.undo)
 		add("Trash", "Action", function()
@@ -405,6 +603,13 @@ function App.openCommandBar(ctx: any)
 		add(if state.prefs.compact then "Turn off compact mode" else "Turn on compact mode", "View", function()
 			Actions.setPreference("compact", not state.prefs.compact)
 		end)
+		local setMode = ctx.setPanelMode
+		if setMode then
+			local docked = state.display.panelMode == "dock"
+			add(if docked then "Float the window" else "Dock it in Studio", "View", function()
+				setMode(if docked then "float" else "dock")
+			end)
+		end
 		add("Refresh", "Action", function()
 			Actions.refresh(false)
 		end)
@@ -437,12 +642,16 @@ local tourSteps = {
 
 function App.tour(targets: { [string]: any })
 	local index = 0
+	local function finish()
+		Overlay.closeModal()
+		Actions.setPreference("tourDone", true)
+		App.whatsNew({}, false)
+	end
 	local function step()
 		index += 1
 		local entry = tourSteps[index]
 		if not entry then
-			Overlay.closeModal()
-			Actions.setPreference("tourDone", true)
+			finish()
 			return
 		end
 		local target = targets[entry.key]
@@ -461,10 +670,7 @@ function App.tour(targets: { [string]: any })
 			entry.body,
 			string.format("Step %d of %d", index, #tourSteps),
 			step,
-			function()
-				Overlay.closeModal()
-				Actions.setPreference("tourDone", true)
-			end,
+			finish,
 			if index == #tourSteps then "Done" else "Next"
 		)
 	end
@@ -477,7 +683,7 @@ function App.whatsNew(_targets: { [string]: GuiObject }, force: boolean)
 		return
 	end
 	Overlay.notes({
-		title = "Updated to " .. Config.whatsNew.version,
+		title = "What's new in " .. Config.whatsNew.version,
 		subtitle = "Here's what's new.",
 		bullets = Config.whatsNew.items,
 		later = Config.whatsNew.later,

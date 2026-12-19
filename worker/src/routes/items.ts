@@ -168,6 +168,19 @@ function readStored(key: keyof Fields, value: unknown): unknown {
 export async function addItem(request: Request, env: Env, caller: Caller, listId: string): Promise<Response> {
   const access = await requireWritable(env, listId, caller.userId, "editor");
   const body = await readBody(request);
+  const requestKey = body.requestKey === undefined ? null : v.idText(body.requestKey, "requestKey");
+  const sentBefore = async (): Promise<Response | null> => {
+    if (!requestKey) return null;
+    const row = await env.DB.prepare("SELECT item_id FROM request_keys WHERE user_id = ? AND key = ?")
+      .bind(caller.userId, requestKey)
+      .first<{ item_id: string }>();
+    if (!row) return null;
+    const item = await env.DB.prepare("SELECT * FROM items WHERE id = ? AND list_id = ?").bind(row.item_id, listId).first<ItemRow>();
+    if (!item) return null;
+    return json({ item: itemJson(item), deleted: item.deleted_at !== null, repeated: true });
+  };
+  const earlier = await sentBefore();
+  if (earlier) return earlier;
   const fields = readFields(body);
   if (fields.text === undefined) throw new ApiError("bad_request", "Task cannot be empty.");
   if (access.list.item_count >= limits.itemsPerList) {
@@ -214,7 +227,23 @@ export async function addItem(request: Request, env: Env, caller: Caller, listId
   for (const person of assignees) {
     if (person !== caller.userId) statements.push(notify(env, person, listId, id, caller.userId, "task.assigned", { text: fields.text }));
   }
-  await env.DB.batch(statements);
+  if (requestKey) {
+    statements.unshift(
+      env.DB.prepare("INSERT INTO request_keys (user_id, key, item_id, created_at) VALUES (?, ?, ?, ?)").bind(
+        caller.userId,
+        requestKey,
+        id,
+        now,
+      ),
+    );
+  }
+  try {
+    await env.DB.batch(statements);
+  } catch (err) {
+    const again = await sentBefore();
+    if (again) return again;
+    throw err;
+  }
   return json({ item: itemJson(await loadItem(env, id)) }, 201);
 }
 
@@ -396,14 +425,17 @@ export async function restoreItem(_request: Request, env: Env, caller: Caller, i
   return json({ item: itemJson(await loadItem(env, itemId)) });
 }
 
-export async function myTasks(_request: Request, env: Env, caller: Caller): Promise<Response> {
+export async function myTasks(request: Request, env: Env, caller: Caller): Promise<Response> {
+  const offset = v.positiveInt(Number(new URL(request.url).searchParams.get("offset") || 0), "offset");
+  if (offset > 1_000_000) throw new ApiError("bad_request", "The page offset is too large.");
   const rows = await env.DB.prepare(
     `SELECT i.*, l.title AS list_title FROM item_assignees ia
        JOIN items i ON i.id = ia.item_id JOIN lists l ON l.id = i.list_id
-      WHERE ia.user_id = ? AND i.deleted_at IS NULL AND l.deleted_at IS NULL
-      ORDER BY i.done ASC, COALESCE(i.due_at, 9e15) ASC, i.priority DESC, i.updated_at DESC LIMIT ?`,
+      WHERE ia.user_id = ?1 AND i.deleted_at IS NULL AND l.deleted_at IS NULL
+        AND (?3 IS NULL OR l.id IN (SELECT value FROM json_each(?3)))
+      ORDER BY i.done ASC, COALESCE(i.due_at, 9e15) ASC, i.priority DESC, i.updated_at DESC, i.id ASC LIMIT ?2 OFFSET ?4`,
   )
-    .bind(caller.userId, limits.myTasksMaxResults)
+    .bind(caller.userId, limits.myTasksMaxResults, caller.listScope ?? null, offset)
     .all<ItemRow & { list_title: string }>();
   return json({ items: rows.results.map((r) => ({ ...itemJson(r), listTitle: r.list_title })) });
 }
@@ -414,6 +446,9 @@ export async function search(request: Request, env: Env, caller: Caller): Promis
   const label = params.get("label");
   const filterDone = params.get("done");
   const assignee = params.get("assignee");
+  const offset = v.positiveInt(Number(params.get("offset") || 0), "offset");
+  if (offset > 1_000_000) throw new ApiError("bad_request", "The page offset is too large.");
+  const priority = params.get("priority");
   if (q.length < 2 && !label && !assignee) throw new ApiError("bad_request", "Type at least 2 characters to search.");
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const rows = await env.DB.prepare(
@@ -428,7 +463,9 @@ export async function search(request: Request, env: Env, caller: Caller): Promis
         AND (?3 IS NULL OR i.label = ?3)
         AND (?4 IS NULL OR i.done = ?4)
         AND (?5 IS NULL OR EXISTS (SELECT 1 FROM item_assignees ib WHERE ib.item_id = i.id AND ib.user_id = ?5))
-      ORDER BY i.updated_at DESC LIMIT ?6`,
+        AND (?7 IS NULL OR l.id IN (SELECT value FROM json_each(?7)))
+        AND (?9 IS NULL OR i.priority = ?9)
+      ORDER BY i.updated_at DESC, i.id ASC LIMIT ?6 OFFSET ?8`,
   )
     .bind(
       caller.userId,
@@ -437,6 +474,9 @@ export async function search(request: Request, env: Env, caller: Caller): Promis
       filterDone === "true" ? 1 : filterDone === "false" ? 0 : null,
       assignee === "me" ? caller.userId : assignee ? v.userId(assignee, "assignee") : null,
       limits.searchMaxResults,
+      caller.listScope ?? null,
+      offset,
+      priority === null ? null : Number(v.oneOf(priority, "priority", ["0", "1", "2", "3"])),
     )
     .all<ItemRow & { list_title: string }>();
   return json({ items: rows.results.map((r) => ({ ...itemJson(r), listTitle: r.list_title })) });

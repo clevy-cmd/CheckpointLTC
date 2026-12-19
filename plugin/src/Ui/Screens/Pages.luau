@@ -3,6 +3,7 @@
 local Actions = require(script.Parent.Parent.Parent.State.Actions)
 local Config = require(script.Parent.Parent.Parent.Config)
 local Controls = require(script.Parent.Parent.Components.Controls)
+local Dropdown = require(script.Parent.Parent.Components.Dropdown)
 local Kit = require(script.Parent.Parent.Kit)
 local Links = require(script.Parent.Parent.Parent.Studio.Links)
 local Maid = require(script.Parent.Parent.Parent.Core.Maid)
@@ -1460,7 +1461,7 @@ function Pages.people(ctx: any): any
 				table.insert(buttons, {
 					text = "Role",
 					run = function()
-						local items: { Overlay.MenuItem } = {}
+						local items: { Dropdown.Item } = {}
 						for _, role in { "editor", "viewer", if detail.role == "owner" then "admin" else nil } do
 							if role then
 								table.insert(items, {
@@ -1471,7 +1472,7 @@ function Pages.people(ctx: any): any
 								})
 							end
 						end
-						Overlay.menu(items)
+						Dropdown.open(items)
 					end,
 				})
 				table.insert(buttons, {

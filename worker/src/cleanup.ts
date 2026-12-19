@@ -27,6 +27,7 @@ export async function cleanup(env: Env): Promise<void> {
     env.DB.prepare("DELETE FROM game_report_attempts WHERE created_at < ?").bind(now - limits.gameAttemptsKeptMs),
     env.DB.prepare("DELETE FROM game_keys WHERE revoked_at IS NOT NULL AND revoked_at < ?").bind(now - limits.activityMaxAgeMs),
     env.DB.prepare("DELETE FROM login_sessions WHERE expires_at < ?").bind(now),
+    env.DB.prepare("DELETE FROM request_keys WHERE created_at < ?").bind(now - limits.requestKeyKeptMs),
     env.DB.prepare("DELETE FROM activity WHERE created_at < ?").bind(now - limits.activityMaxAgeMs),
     env.DB.prepare("DELETE FROM game_reports WHERE status <> 'new' AND created_at < ?").bind(now - limits.activityMaxAgeMs),
     env.DB.prepare("DELETE FROM notifications WHERE created_at < ?").bind(now - limits.notificationMaxAgeMs),

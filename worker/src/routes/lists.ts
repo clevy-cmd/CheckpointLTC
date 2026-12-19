@@ -50,8 +50,9 @@ export async function homePayload(env: Env, caller: Caller) {
       `SELECT ${summaryColumns} FROM lists l
         WHERE l.deleted_at IS NULL
           AND (l.owner_id = ?1 OR EXISTS (SELECT 1 FROM members m WHERE m.list_id = l.id AND m.user_id = ?1))
+        AND (?2 IS NULL OR l.id IN (SELECT value FROM json_each(?2)))
         ORDER BY l.updated_at DESC`,
-    ).bind(caller.userId),
+    ).bind(caller.userId, caller.listScope ?? null),
     env.DB.prepare(
       `SELECT ${summaryColumns} FROM lists l
         WHERE l.deleted_at IS NULL AND l.owner_id <> ?1
@@ -59,16 +60,18 @@ export async function homePayload(env: Env, caller: Caller) {
           AND (EXISTS (SELECT 1 FROM assignments a WHERE a.list_id = l.id AND a.user_id = ?1)
             OR EXISTS (SELECT 1 FROM item_assignees ia JOIN items i ON i.id = ia.item_id
                         WHERE ia.list_id = l.id AND ia.user_id = ?1 AND i.deleted_at IS NULL))
+        AND (?2 IS NULL OR l.id IN (SELECT value FROM json_each(?2)))
         ORDER BY l.updated_at DESC`,
-    ).bind(caller.userId),
+    ).bind(caller.userId, caller.listScope ?? null),
     env.DB.prepare(
       `SELECT ${summaryColumns} FROM lists l
          JOIN visits vi ON vi.list_id = l.id AND vi.user_id = ?1
         WHERE l.deleted_at IS NULL AND l.owner_id <> ?1
           AND NOT EXISTS (SELECT 1 FROM members m WHERE m.list_id = l.id AND m.user_id = ?1)
           AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.list_id = l.id AND a.user_id = ?1)
+        AND (?2 IS NULL OR l.id IN (SELECT value FROM json_each(?2)))
         ORDER BY vi.opened_at DESC`,
-    ).bind(caller.userId),
+    ).bind(caller.userId, caller.listScope ?? null),
   ]);
   return {
     mine: mine.results.map(summary),
@@ -456,20 +459,21 @@ export async function trash(_request: Request, env: Env, caller: Caller): Promis
   const since = Date.now() - limits.trashMs;
   const [lists, items, notes] = await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare(
-      "SELECT id, title, item_count, deleted_at FROM lists WHERE owner_id = ? AND deleted_at IS NOT NULL AND deleted_at > ? ORDER BY deleted_at DESC",
-    ).bind(caller.userId, since),
+      "SELECT id, title, item_count, deleted_at FROM lists WHERE owner_id = ?1 AND deleted_at IS NOT NULL AND deleted_at > ?2 AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3))) ORDER BY deleted_at DESC",
+    ).bind(caller.userId, since, caller.listScope ?? null),
     env.DB.prepare(
       `SELECT i.id, i.text, i.list_id, i.deleted_at, l.title AS list_title FROM items i JOIN lists l ON l.id = i.list_id
         WHERE i.deleted_at IS NOT NULL AND i.deleted_at > ?2 AND l.deleted_at IS NULL
           AND (l.owner_id = ?1 OR EXISTS (SELECT 1 FROM members m WHERE m.list_id = l.id AND m.user_id = ?1 AND m.role IN ('admin', 'editor')))
+        AND (?3 IS NULL OR l.id IN (SELECT value FROM json_each(?3)))
         ORDER BY i.deleted_at DESC LIMIT 200`,
-    ).bind(caller.userId, since),
+    ).bind(caller.userId, since, caller.listScope ?? null),
     env.DB.prepare(
       `SELECT n.id, n.kind, n.data, n.actor_id, n.created_at, n.deleted_at, l.title AS list_title
          FROM notifications n JOIN lists l ON l.id = n.list_id
-        WHERE n.user_id = ? AND n.deleted_at IS NOT NULL AND n.created_at > ?
+        WHERE n.user_id = ?1 AND n.deleted_at IS NOT NULL AND n.created_at > ?2 AND (?3 IS NULL OR l.id IN (SELECT value FROM json_each(?3)))
         ORDER BY n.deleted_at DESC LIMIT 100`,
-    ).bind(caller.userId, Date.now() - limits.notificationMaxAgeMs),
+    ).bind(caller.userId, Date.now() - limits.notificationMaxAgeMs, caller.listScope ?? null),
   ]);
   return json({
     lists: lists.results.map((r) => ({

@@ -1,4 +1,9 @@
 export interface Env {
+  mcpEnabled?: string;
+  mcpWritesEnabled?: string;
+  MCP_COORDINATOR?: DurableObjectNamespace<import("./mcp/Coordinator").McpCoordinator>;
+  OAUTH_KV?: KVNamespace;
+  OAUTH_PROVIDER?: import("@cloudflare/workers-oauth-provider").OAuthHelpers;
   DB: D1Database;
   ASSETS: Fetcher;
   apiLimiter: RateLimit;
@@ -38,6 +43,7 @@ export interface MediaBinding {
 export type BanLevel = "upload" | "full" | "illegal";
 
 export interface Caller {
+  listScope?: string | null;
   userId: number;
   sessionId: string;
   banLevel: BanLevel | null;

@@ -6,12 +6,12 @@ local Actions = require(script.Parent.Parent.Parent.State.Actions)
 local Client = require(script.Parent.Parent.Parent.Api.Client)
 local Config = require(script.Parent.Parent.Parent.Config)
 local Controls = require(script.Parent.Parent.Components.Controls)
+local Dropdown = require(script.Parent.Parent.Components.Dropdown)
 local GrowingTextBox = require(script.Parent.Parent.Components.GrowingTextBox)
 local Kit = require(script.Parent.Parent.Kit)
-local Typography = require(script.Parent.Parent.Typography)
-local Measure = require(script.Parent.Parent.Measure)
 local Links = require(script.Parent.Parent.Parent.Studio.Links)
 local Maid = require(script.Parent.Parent.Parent.Core.Maid)
+local Menus = require(script.Parent.Parent.Components.Menus)
 local Overlay = require(script.Parent.Parent.Components.Overlay)
 local Stack = require(script.Parent.Parent.Layout.Stack)
 local Store = require(script.Parent.Parent.Parent.State.Store)
@@ -57,8 +57,12 @@ function Drawer.new(ctx: any): any
 	})
 	topTitle.Parent = top
 	local textCollapsed = false
+	function view.setCollapsed(value: boolean)
+		textCollapsed = value
+		view.applyCollapse()
+	end
 	local collapseButton = Controls.button({
-		text = "Collapse text",
+		text = "Collapse",
 		kind = "ghost",
 		tooltip = "Shrink the task text so the details move up",
 		onClick = function()
@@ -98,21 +102,44 @@ function Drawer.new(ctx: any): any
 	ctx.lock:register(stack)
 
 	local shownId: string? = nil
-	local shownVersion = -1
+	local shownVersion = ""
 	local open = false
 
 	local function save(itemId: string, fields: { [string]: any }, message: string?)
 		Actions.updateItem(itemId, fields, message)
 	end
 
-	local function rowLabel(text: string, parent: Instance)
+	local function stackedAt(width: number?, designWidth: number): boolean
+		return (width or designWidth) < 330
+	end
+
+	local function fieldRow(text: string): (Frame, Frame)
+		local row = Kit.frame({ ZIndex = 52 })
 		local label = Kit.label({
 			text = text,
 			role = "hint",
 			token = "dim",
-			props = { Size = UDim2.fromScale(0.26, 1), ZIndex = 52 },
+			props = { Name = "FieldLabel", Size = UDim2.fromScale(0.26, 1), ZIndex = 52, Parent = row },
 		})
-		label.Parent = parent
+		local slot = Kit.frame({
+			Name = "FieldSlot",
+			Position = UDim2.fromScale(0.26, 0.1),
+			Size = UDim2.fromScale(0.74, 0.8),
+			ZIndex = 52,
+			Parent = row,
+		})
+		stack:add(row, function(designWidth: number, width: number?)
+			local stacked = stackedAt(width, designWidth)
+			local padding = label:FindFirstChildOfClass("UIPadding")
+			if padding then
+				padding.PaddingLeft = UDim.new(if stacked then 0 else 0.05, 0)
+			end
+			label.Size = UDim2.fromScale(if stacked then 1 else 0.26, if stacked then 0.4 else 1)
+			slot.Position = UDim2.fromScale(if stacked then 0 else 0.26, if stacked then 0.42 else 0.1)
+			slot.Size = UDim2.fromScale(if stacked then 1 else 0.74, if stacked then 0.52 else 0.8)
+			return if stacked then Kit.rows.field / 1.8 else Kit.rows.field
+		end)
+		return row, slot
 	end
 
 	local function chipRow(
@@ -121,33 +148,12 @@ function Drawer.new(ctx: any): any
 		selected: any,
 		onPick: (any) -> ()
 	)
-		local holder = Kit.frame(
-			{ Position = UDim2.fromScale(0.22, 0.1), Size = UDim2.fromScale(0.78, 0.8), ZIndex = 52, Parent = parent },
-			{ Kit.row(0.015) }
-		)
-		local room = 0.98 - 0.015 * (#values - 1)
-		local needs = {}
-		local totalNeed = 0
+		local strip = Controls.chipStrip({ ZIndex = 52, Parent = parent }, 0, contentMaid)
 		for index, entry in values do
-			needs[index] = Measure.width(entry.text, "hint") + Typography.size("hint") * 0.8
-			totalNeed += needs[index]
-		end
-		for index, entry in values do
-			local chip = Controls.chip(
-				entry.text,
-				entry.color,
-				function()
-					onPick(entry.value)
-				end,
-				contentMaid,
-				{
-					Size = UDim2.fromScale(math.min(0.3, room * needs[index] / totalNeed), 1),
-					LayoutOrder = index,
-					ZIndex = 52,
-				}
-			)
+			local chip = strip.add(entry.text, entry.color, index, function()
+				onPick(entry.value)
+			end)
 			chip.setSelected(entry.value == selected)
-			chip.root.Parent = holder
 		end
 	end
 
@@ -169,7 +175,6 @@ function Drawer.new(ctx: any): any
 			parent = titleRow,
 			placeholder = "Task text",
 			fill = true,
-			maxLines = Config.interaction.maxFillLines,
 			action = if editable then { icon = "check", tooltip = "Save the task text", shortcut = "Enter" } else nil,
 			maxLength = function()
 				return Store.limit("itemMaxLength", Config.fallbackLimits.itemMaxLength)
@@ -196,10 +201,10 @@ function Drawer.new(ctx: any): any
 			return designWidth / titleBox:fitHeight(width or designWidth, lines)
 		end)
 		function view.applyCollapse()
-			collapseButton.setText(if textCollapsed then "Show all text" else "Collapse text")
+			collapseButton.setText(if textCollapsed then "Expand" else "Collapse")
 			stack:lock()
 		end
-		collapseButton.setText(if textCollapsed then "Show all text" else "Collapse text")
+		collapseButton.setText(if textCollapsed then "Expand" else "Collapse")
 
 		local doneRow = Kit.frame({ ZIndex = 52 })
 		local doneButton = Controls.button({
@@ -211,6 +216,7 @@ function Drawer.new(ctx: any): any
 			props = { Size = UDim2.fromScale(0.48, 1), ZIndex = 52 },
 			parent = doneRow,
 		}, contentMaid)
+		local doneFace = doneButton.root
 		doneButton.setEnabled(canToggle)
 		local updated = Kit.label({
 			text = if item.updatedBy
@@ -222,12 +228,17 @@ function Drawer.new(ctx: any): any
 			props = { Position = UDim2.fromScale(0.52, 0), Size = UDim2.fromScale(0.48, 1), ZIndex = 52 },
 		})
 		updated.Parent = doneRow
-		stack:add(doneRow, Kit.rows.button)
+		stack:add(doneRow, function(designWidth: number, width: number?)
+			local stacked = stackedAt(width, designWidth)
+			doneFace.Size = UDim2.fromScale(if stacked then 1 else 0.48, if stacked then 0.58 else 1)
+			updated.Position = UDim2.fromScale(if stacked then 0 else 0.52, if stacked then 0.62 else 0)
+			updated.Size = UDim2.fromScale(if stacked then 1 else 0.48, if stacked then 0.38 else 1)
+			return if stacked then Kit.rows.button / 1.7 else Kit.rows.button
+		end)
 
-		local priorityRow = Kit.frame({ ZIndex = 52 })
-		rowLabel("Priority", priorityRow)
+		local _, prioritySlot = fieldRow("Priority")
 		chipRow(
-			priorityRow,
+			prioritySlot,
 			{
 				{ text = "None", value = 0 },
 				{ text = "Low", value = 1 },
@@ -241,25 +252,21 @@ function Drawer.new(ctx: any): any
 				end
 			end
 		)
-		stack:add(priorityRow, Kit.rows.field)
 
-		local labelRow = Kit.frame({ ZIndex = 52 })
-		rowLabel("Label", labelRow)
+		local _, labelSlot = fieldRow("Label")
 		local labelValues: { any } = { { text = "None", value = false } }
 		for _, name in { "Scripting", "UI", "VFX", "Bug" } do
 			table.insert(labelValues, { text = name, value = name, color = (Config.labelColors :: any)[name] })
 		end
-		chipRow(labelRow, labelValues, item.label or false, function(value)
+		chipRow(labelSlot, labelValues, item.label or false, function(value)
 			if editable then
 				save(item.id, { label = if value == false then Client.null else value })
 			end
 		end)
-		stack:add(labelRow, Kit.rows.field)
 
-		local dueRow = Kit.frame({ ZIndex = 52 })
-		rowLabel(if item.dueAt then (Time.dueText(item.dueAt)) else "Due date", dueRow)
+		local _, dueSlot = fieldRow(if item.dueAt then (Time.dueText(item.dueAt)) else "Due date")
 		chipRow(
-			dueRow,
+			dueSlot,
 			{
 				{ text = "None", value = false },
 				{ text = "Today", value = 0 },
@@ -295,109 +302,40 @@ function Drawer.new(ctx: any): any
 				end
 			end
 		)
-		stack:add(dueRow, Kit.rows.field)
 
-		local sectionRow = Kit.frame({ ZIndex = 52 })
-		rowLabel("Section", sectionRow)
-		Controls.button({
+		local _, sectionSlot = fieldRow("Section")
+		local sectionButton
+		sectionButton = Controls.button({
 			text = item.section or "No section",
 			onClick = function()
-				if not editable then
-					return
+				if editable then
+					Dropdown.open(Menus.section(item.id), sectionButton.root)
 				end
-				local menu: { Overlay.MenuItem } = {
-					{
-						text = "No section",
-						run = function()
-							save(item.id, { section = Client.null })
-						end,
-					},
-				}
-				local seen: { [string]: boolean } = {}
-				for _, other in detail.items do
-					if other.section and not seen[other.section] then
-						seen[other.section] = true
-						table.insert(menu, {
-							text = other.section,
-							run = function()
-								save(item.id, { section = other.section })
-							end,
-						})
-					end
-				end
-				table.insert(menu, {
-					text = "New section",
-					run = function()
-						Overlay.prompt({
-							title = "New section",
-							placeholder = "Section name",
-							confirm = "Add",
-							maxLength = 40,
-							onConfirm = function(text)
-								save(item.id, { section = text })
-							end,
-						})
-					end,
-				})
-				Overlay.menu(menu)
 			end,
-			props = { Position = UDim2.fromScale(0.26, 0.1), Size = UDim2.fromScale(0.74, 0.8), ZIndex = 52 },
-			parent = sectionRow,
+			props = { ZIndex = 52 },
+			parent = sectionSlot,
 		}, contentMaid)
-		stack:add(sectionRow, Kit.rows.field)
 
-		local assigneeRow = Kit.frame({ ZIndex = 52 })
-		rowLabel("Assigned to", assigneeRow)
+		local _, assigneeSlot = fieldRow("Assigned to")
 		local assignees = Actions.assigneesOf(item)
 		local names = {}
 		for _, userId in assignees do
 			table.insert(names, Store.shortName(userId))
 		end
-		Controls.button({
+		local assignButton
+		assignButton = Controls.button({
 			text = if #names == 0 then "Nobody" else table.concat(names, ", "),
 			onClick = function()
-				if not editable then
-					return
+				if editable then
+					Dropdown.open(Menus.assign(item.id), assignButton.root)
 				end
-				local menu: { Overlay.MenuItem } = {}
-				if #assignees > 0 then
-					table.insert(menu, {
-						text = "Nobody",
-						run = function()
-							save(item.id, { assigneeIds = {} })
-						end,
-					})
-				end
-				local seen: { [number]: boolean } = {}
-				local function add(userId: number)
-					if not seen[userId] then
-						seen[userId] = true
-						local on = table.find(assignees, userId) ~= nil
-						table.insert(menu, {
-							text = (if on then "✓  " else "     ") .. Store.personName(userId),
-							run = function()
-								Actions.toggleAssignee(item.id, userId)
-							end,
-						})
-					end
-				end
-				add(detail.list.ownerId)
-				for _, person in detail.members do
-					add(person.userId)
-				end
-				for _, person in detail.assignments do
-					add(person.userId)
-				end
-				Overlay.menu(menu)
 			end,
 			tooltip = if editable then "Pick one or more people. Pick someone again to take them off." else nil,
-			props = { Position = UDim2.fromScale(0.26, 0.1), Size = UDim2.fromScale(0.74, 0.8), ZIndex = 52 },
-			parent = assigneeRow,
+			props = { ZIndex = 52 },
+			parent = assigneeSlot,
 		}, contentMaid)
-		stack:add(assigneeRow, Kit.rows.field)
 
-		local linkRow = Kit.frame({ ZIndex = 52 })
-		rowLabel("Studio link", linkRow)
+		local _, linkSlot = fieldRow("Studio link")
 		if item.link then
 			Controls.button({
 				text = "Go to " .. Links.describe(item.link),
@@ -406,8 +344,8 @@ function Drawer.new(ctx: any): any
 					local _, message = Links.open(item.link)
 					Actions.toast("info", message)
 				end,
-				props = { Position = UDim2.fromScale(0.26, 0.1), Size = UDim2.fromScale(0.5, 0.8), ZIndex = 52 },
-				parent = linkRow,
+				props = { Size = UDim2.fromScale(0.68, 1), ZIndex = 52 },
+				parent = linkSlot,
 			}, contentMaid)
 			if editable then
 				Controls.button({
@@ -415,8 +353,8 @@ function Drawer.new(ctx: any): any
 					onClick = function()
 						save(item.id, { link = Client.null })
 					end,
-					props = { Position = UDim2.fromScale(0.78, 0.1), Size = UDim2.fromScale(0.22, 0.8), ZIndex = 52 },
-					parent = linkRow,
+					props = { Position = UDim2.fromScale(0.71, 0), Size = UDim2.fromScale(0.29, 1), ZIndex = 52 },
+					parent = linkSlot,
 				}, contentMaid)
 			end
 		else
@@ -433,11 +371,10 @@ function Drawer.new(ctx: any): any
 						Actions.toast("warning", "Select a part, model or script in the Explorer first.")
 					end
 				end,
-				props = { Position = UDim2.fromScale(0.26, 0.1), Size = UDim2.fromScale(0.74, 0.8), ZIndex = 52 },
-				parent = linkRow,
+				props = { ZIndex = 52 },
+				parent = linkSlot,
 			}, contentMaid)
 		end
-		stack:add(linkRow, Kit.rows.field)
 
 		local notesTitle = Controls.sectionTitle("Notes", { ZIndex = 52 })
 		stack:add(notesTitle, Kit.rows.section)
@@ -448,7 +385,6 @@ function Drawer.new(ctx: any): any
 			placeholder = if editable then "Add notes" else "No notes",
 			multiline = true,
 			fill = true,
-			maxLines = Config.interaction.maxFillLines,
 			action = if editable then { icon = "check", tooltip = "Save the notes" } else nil,
 			onLinesChanged = function()
 				stack:lock()
@@ -709,7 +645,23 @@ function Drawer.new(ctx: any): any
 		local commentsKey = if state.comments and state.comments.itemId == item.id
 			then (if state.comments.loading then -1 else #state.comments.list)
 			else -2
-		local version = (item.version or 0) * 1000 + commentsKey + (if item.pending then 0.5 else 0)
+		local version = table.concat({
+			tostring(item.version or 0),
+			tostring(commentsKey),
+			if item.pending then "p" else "",
+			if item.waiting
+				then table.concat({
+					item.text,
+					item.notes or "",
+					tostring(item.done),
+					tostring(item.priority),
+					item.label or "",
+					tostring(item.dueAt or ""),
+					item.section or "",
+					table.concat(item.assigneeIds or {}, ","),
+				}, "|")
+				else "",
+		}, "#")
 		if shownId ~= item.id or shownVersion ~= version then
 			local focused = false
 			if shownId == item.id then

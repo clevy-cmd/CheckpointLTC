@@ -1,5 +1,7 @@
 --!strict
 
+local TweenService = game:GetService("TweenService")
+
 local Kit = require(script.Parent.Parent.Kit)
 local Maid = require(script.Parent.Parent.Parent.Core.Maid)
 local Typography = require(script.Parent.Parent.Typography)
@@ -21,6 +23,10 @@ export type Options = {
 local VirtualList = {}
 VirtualList.__index = VirtualList
 
+type Drag = { id: any?, gap: number?, size: number }
+
+local slide = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
 export type VirtualList = typeof(setmetatable(
 	{} :: {
 		frame: ScrollingFrame,
@@ -33,6 +39,8 @@ export type VirtualList = typeof(setmetatable(
 		unit: number,
 		locked: boolean,
 		maid: Maid.Maid,
+		drag: Drag?,
+		slides: { [GuiObject]: Tween },
 	},
 	VirtualList
 ))
@@ -51,6 +59,8 @@ function VirtualList.new(options: Options, maid: Maid.Maid): VirtualList
 		unit = 0,
 		locked = false,
 		maid = maid,
+		drag = nil,
+		slides = {},
 	}, VirtualList)
 	maid:give(frame)
 	maid:give(frame:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
@@ -93,8 +103,8 @@ function VirtualList.lock(self: VirtualList)
 	table.clear(self.offsets)
 	table.clear(self.heights)
 	for index, item in self.data do
-		local lines = if self.options.lines then math.max(1, self.options.lines(item)) else 1
-		local height = unit * (1 + (lines - 1) * growth)
+		local lines = if self.options.lines then self.options.lines(item) else 1
+		local height = if lines < 1 then unit * math.max(0.3, lines) else unit * (1 + (lines - 1) * growth)
 		self.offsets[index] = total
 		self.heights[index] = height
 		total += height
@@ -131,7 +141,52 @@ local function search(offsets: { number }, y: number): number
 	return low
 end
 
-function VirtualList.render(self: VirtualList)
+local function lifted(self: VirtualList): (number?, number, number?)
+	local drag = self.drag
+	if not drag then
+		return nil, 0, nil
+	end
+	local from = nil
+	if drag.id ~= nil then
+		for index, item in self.data do
+			if type(item) == "table" and item.id == drag.id then
+				from = index
+				break
+			end
+		end
+	end
+	return from, drag.size, drag.gap
+end
+
+local function shown(self: VirtualList, index: number): number
+	local from, size, gap = lifted(self)
+	local offset = self.offsets[index]
+	if from and index > from then
+		offset -= size
+	end
+	if gap and index >= gap then
+		offset += size
+	end
+	return offset
+end
+
+local function place(self: VirtualList, row: Row, index: number, animate: boolean)
+	local target = UDim2.fromOffset(0, shown(self, index))
+	local running = self.slides[row.root]
+	if running then
+		running:Cancel()
+		self.slides[row.root] = nil
+	end
+	if animate and row.root.Position ~= target then
+		local tween = TweenService:Create(row.root, slide, { Position = target })
+		self.slides[row.root] = tween
+		tween:Play()
+	else
+		row.root.Position = target
+	end
+end
+
+function VirtualList.render(self: VirtualList, animate: boolean?)
 	local count = #self.data
 	local view = self.frame.CanvasPosition.Y
 	local height = self.frame.AbsoluteSize.Y
@@ -140,8 +195,10 @@ function VirtualList.render(self: VirtualList)
 	while last < count and self.offsets[last + 1] < view + height do
 		last += 1
 	end
-	first = math.max(1, first - 1)
-	last = math.min(count, last + 1)
+	local pad = if self.drag then 3 else 1
+	first = math.max(1, first - pad)
+	last = math.min(count, last + pad)
+	local from = lifted(self)
 
 	for index, row in self.used do
 		if index < first or index > last or count == 0 then
@@ -155,16 +212,48 @@ function VirtualList.render(self: VirtualList)
 	end
 	for index = first, last do
 		local row = self.used[index]
+		local fresh = row == nil
 		if not row then
 			row = table.remove(self.pool) or self.options.build()
 			row.root.Parent = self.frame
 			self.used[index] = row
 		end
-		row.root.Visible = true
-		row.root.Position = UDim2.fromOffset(0, self.offsets[index])
+		row.root.Visible = index ~= from
+		place(self, row, index, animate == true and not fresh)
 		row.root.Size = UDim2.new(1, 0, 0, self.heights[index])
 		row.bind(row, self.data[index], index, self.heights[index] / math.max(1, self.unit))
 	end
+end
+
+function VirtualList.setDrag(self: VirtualList, id: any?, gap: number?, size: number?)
+	local drag = self.drag
+	if id == nil and gap == nil then
+		if not drag then
+			return
+		end
+		self.drag = nil
+		self:render(false)
+		return
+	end
+	if drag and drag.id == id and drag.gap == gap then
+		return
+	end
+	self.drag = { id = id, gap = gap, size = size or (drag and drag.size) or self.unit }
+	self:render(true)
+end
+
+function VirtualList.gapAt(self: VirtualList, absoluteY: number): number
+	local y = absoluteY - self.frame.AbsolutePosition.Y + self.frame.CanvasPosition.Y
+	local from, size = lifted(self)
+	for index = 1, #self.data do
+		if index ~= from then
+			local top = self.offsets[index] - (if from and index > from then size else 0)
+			if y < top + (self.heights[index] or 0) / 2 then
+				return index
+			end
+		end
+	end
+	return #self.data + 1
 end
 
 function VirtualList.refreshRows(self: VirtualList)

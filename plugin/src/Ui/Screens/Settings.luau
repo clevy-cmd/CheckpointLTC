@@ -1,6 +1,7 @@
 --!strict
 
 local Actions = require(script.Parent.Parent.Parent.State.Actions)
+local AiConnections = require(script.Parent.AiConnections)
 local Config = require(script.Parent.Parent.Parent.Config)
 local Controls = require(script.Parent.Parent.Components.Controls)
 local Files = require(script.Parent.Parent.Parent.Studio.Files)
@@ -33,19 +34,16 @@ function Settings.new(ctx: any): any
 	Kit.paddingXY(0.04, 0.12).Parent = top
 	local title = Kit.label({ text = "Settings", role = "title" })
 	title.Parent = top
-	local tabRow = Kit.frame(
+	local tabStrip = Controls.chipStrip(
 		{ Position = UDim2.fromScale(0, 0.07), Size = UDim2.fromScale(1, 0.055), Parent = root },
-		{ Kit.row(0.01) }
+		0.04,
+		maid
 	)
-	Kit.paddingXY(0.04, 0.08).Parent = tabRow
 	local tabChips = {}
-	local tabWidths = { 0.235, 0.14, 0.14, 0.18, 0.18 }
 	for index, tab in tabs do
-		local chip = Controls.chip(tab.text, nil, function()
+		tabChips[tab.key] = tabStrip.add(tab.text, nil, index, function()
 			Actions.openSettings(tab.key)
-		end, maid, { Size = UDim2.fromScale(tabWidths[index] or 0.18, 1), LayoutOrder = index })
-		chip.root.Parent = tabRow
-		tabChips[tab.key] = chip
+		end)
 	end
 	local body = Kit.frame({
 		Position = UDim2.fromScale(0, 0.13),
@@ -71,43 +69,183 @@ function Settings.new(ctx: any): any
 		stack:add(child, ratio)
 	end
 
-	local function toggle(text: string, hint: string?, key: string)
-		local prefs = Store.get().prefs
-		add(
-			Controls.toggle(text, hint, prefs[key] == true, function(value)
-				Actions.setPreference(key, value)
-			end, contentMaid).root,
-			Kit.rows.setting
-		)
+	local function toggleRow(text: string, hint: string?, on: boolean, onChange: (boolean) -> ())
+		local control = Controls.toggle(text, hint, on, onChange, contentMaid)
+		add(control.root, function(designWidth: number, width: number?)
+			local height = math.max(designWidth / Kit.rows.setting, control.fit(width or designWidth) * 1.08)
+			return designWidth / height
+		end)
 	end
 
-	local function choice(text: string, key: string, options: { { text: string, value: any } })
-		local prefs = Store.get().prefs
+	local function toggle(text: string, hint: string?, key: string)
+		toggleRow(text, hint, Store.get().prefs[key] == true, function(value)
+			Actions.setPreference(key, value)
+		end)
+	end
+
+	local function note(text: string)
+		add(Kit.label({ text = text, role = "hint", token = "dim", wrap = true }), Measure.paragraph(text, "hint"))
+	end
+
+	local function choiceRow(
+		text: string,
+		options: { { text: string, value: any } },
+		selected: any,
+		onPick: (any) -> ()
+	)
 		local row = Kit.frame({})
 		local label = Kit.label({ text = text, role = "body", props = { Size = UDim2.fromScale(0.34, 1) } })
 		label.Parent = row
-		local chips = Kit.frame(
-			{ Position = UDim2.fromScale(0.34, 0.15), Size = UDim2.fromScale(0.66, 0.7), Parent = row },
-			{ Kit.row(0.012) }
-		)
+		local holder = Kit.frame({ Parent = row }, { Kit.row(0.012) })
+		local chips = {}
 		for index, option in options do
-			local chip = Controls.chip(
-				option.text,
-				nil,
-				function()
-					Actions.setPreference(key, option.value)
-				end,
-				contentMaid,
-				{ Size = UDim2.fromScale(math.min(0.32, 0.98 / #options - 0.012), 1), LayoutOrder = index }
-			)
-			chip.setSelected(prefs[key] == option.value)
-			chip.root.Parent = chips
+			local chip = Controls.chip(option.text, nil, function()
+				onPick(option.value)
+			end, contentMaid, { LayoutOrder = index })
+			chip.setSelected(selected == option.value)
+			chip.root.Parent = holder
+			table.insert(chips, { root = chip.root, text = option.text })
 		end
-		add(row, Kit.rows.setting)
+		add(row, function(designWidth: number, width: number?)
+			local full = width or designWidth
+			local need = Controls.sizeChips(chips, full * 0.66, 0.012)
+			local stacked = need > full * 0.66 or Measure.width(text, "body") > full * 0.34
+			label.Size = UDim2.fromScale(if stacked then 1 else 0.34, if stacked then 0.46 else 1)
+			holder.Position = UDim2.fromScale(if stacked then 0.05 else 0.34, if stacked then 0.5 else 0.15)
+			holder.Size = UDim2.fromScale(if stacked then 0.95 else 0.66, if stacked then 0.42 else 0.7)
+			if stacked then
+				Controls.sizeChips(chips, full * 0.95, 0.012)
+			end
+			return if stacked then Kit.rows.setting / 1.8 else Kit.rows.setting
+		end)
+	end
+
+	local function choice(text: string, key: string, options: { { text: string, value: any } })
+		choiceRow(text, options, Store.get().prefs[key], function(value)
+			Actions.setPreference(key, value)
+		end)
 	end
 
 	local function buildPreferences()
-		add(Controls.sectionTitle("Synced to my account on every computer"), Kit.rows.section)
+		local display = Store.get().display
+		add(Controls.sectionTitle("This computer"), Kit.rows.section)
+		local setMode = ctx.setPanelMode
+		if setMode then
+			choiceRow(
+				"Window",
+				{ { text = "Floating", value = "float" }, { text = "Studio dock", value = "dock" } },
+				display.panelMode,
+				function(value)
+					setMode(value)
+				end
+			)
+			note(
+				"Studio dock puts CheckpointLTC in a Studio panel. Drag its tab next to the Explorer, Properties or Output, or onto any edge. It switches right away."
+			)
+		end
+		local stacking = ctx.stacking
+		if stacking and display.panelMode ~= "dock" then
+			local info = stacking.info()
+			local others = info.below + info.above
+			choiceRow(
+				"Layer",
+				{
+					{ text = "Behind", value = "behind" },
+					{ text = "Back", value = "back" },
+					{ text = "Front", value = "front" },
+					{ text = "In front", value = "inFront" },
+				},
+				if others == 0
+					then nil
+					elseif info.above == 0 then "inFront"
+					elseif info.below == 0 then "behind"
+					else nil,
+				function(value)
+					stacking.move(value)
+				end
+			)
+			local where = if others == 0
+				then "No other plugin windows are floating right now."
+				elseif info.above == 0 then `In front of all {others} other plugin windows.`
+				elseif info.below == 0 then `Behind all {others} other plugin windows.`
+				else `In front of {info.below} other plugin windows and behind {info.above}.`
+			note(where .. " Behind and In front go all the way. Back and Front move one step.")
+		end
+		toggleRow(
+			"Select linked items",
+			"Opening a task that links to something selects it in Studio and outlines it in the 3D view",
+			display.selectLinked,
+			function(value)
+				Actions.setDisplay("selectLinked", value)
+			end
+		)
+		toggleRow(
+			"Keep working when offline",
+			"If your connection drops, tasks you add, edit, tick or move save on this computer and sync when you're back",
+			display.offlineMode,
+			function(value)
+				Actions.setDisplay("offlineMode", value)
+			end
+		)
+		local offline = Store.get().offline
+		if display.offlineMode then
+			local saved = Actions.offlineSavedLists()
+			note(
+				(if saved == 1 then "1 list is" else tostring(saved) .. " lists are")
+					.. " saved on this computer"
+					.. (
+						if offline.waiting > 0
+							then string.format(
+								", and %d %s waiting to sync.",
+								offline.waiting,
+								if offline.waiting == 1 then "change is" else "changes are"
+							)
+							else "."
+					)
+			)
+		end
+		local detailsOpen = not Actions.isFolded("offline:details", true)
+		add(
+			Controls.button({
+				text = if detailsOpen then "Hide details" else "How offline mode works",
+				kind = "ghost",
+				onClick = function()
+					Actions.setFolded({ "offline:details" }, detailsOpen, true)
+				end,
+			}, contentMaid).root,
+			Kit.rows.button
+		)
+		if detailsOpen then
+			for _, line in
+				{
+					"Studio needs a connection to start, so this is for losing it while you work: your internet drops, or my server stops answering.",
+					"Everything stays on this computer, in Studio's own plugin settings under your Roblox account. That's your waiting changes plus copies of your 5 most recent lists, so you can still open them. Nothing goes into your place, so teammates never see it and it can't get published.",
+					"Works offline: adding tasks, editing text and notes, ticking, and changing priority, label, section, due date, people and order.",
+					"Needs a connection: deleting, comments, sharing, roles, new lists, uploads and AI.",
+					"When you're back, waiting changes send by themselves, in order, with your normal sign in. My server still checks your access on every one. Teammates see them once they sync.",
+					"If someone changed the same task text while you were offline, you pick Keep mine or Keep theirs. If they deleted the task, your version comes back as a new task.",
+					"Up to 200 waiting changes, kept for 7 days. Only this computer has them, so your other computers see them after this one syncs.",
+					"Turning this off removes the saved copies. Changes already waiting still sync.",
+				}
+			do
+				note(line)
+			end
+		end
+		choiceRow(
+			"Long tasks show",
+			{
+				{ text = "1 line", value = 1 },
+				{ text = "2", value = 2 },
+				{ text = "3", value = 3 },
+				{ text = "5", value = 5 },
+				{ text = "All", value = 0 },
+			},
+			display.taskLines,
+			function(value)
+				Actions.setDisplay("taskLines", value)
+			end
+		)
+		add(Controls.sectionTitle("Synced to my account"), Kit.rows.section)
 		choice("Refresh", "refreshSeconds", {
 			{ text = "10s", value = 10 },
 			{ text = "30s", value = 30 },
@@ -145,22 +283,20 @@ function Settings.new(ctx: any): any
 		toggle("Mentions in comments", nil, "notifyMentions")
 		toggle("Changes to my lists", "A toast and a badge on the toolbar button", "notifyChanges")
 		add(Controls.sectionTitle("Accent color"), Kit.rows.section)
-		local row = Kit.frame({}, { Kit.row(0.02) })
+		local accents = Controls.chipStrip({}, 0, contentMaid)
 		local prefs = Store.get().prefs
 		for index, name in { "brand", "blue", "red", "green", "purple", "orange" } do
-			local chip = Controls.chip(
+			local chip = accents.add(
 				if name == "brand" then "Default" else name:sub(1, 1):upper() .. name:sub(2),
 				(Config.accents :: any)[name],
+				index,
 				function()
 					Actions.setPreference("accent", name)
-				end,
-				contentMaid,
-				{ Size = UDim2.fromScale(0.15, 1), LayoutOrder = index }
+				end
 			)
 			chip.setSelected(prefs.accent == name)
-			chip.root.Parent = row
 		end
-		add(row, Kit.rows.setting * 1.2)
+		add(accents.frame, Kit.rows.setting * 1.2)
 	end
 
 	local function buildHints()
@@ -578,6 +714,11 @@ function Settings.new(ctx: any): any
 		for key, chip in tabChips do
 			chip.setSelected(state.settingsTab == key)
 		end
+		local isAi = state.settingsTab == "ai"
+		title.Text = if isAi then "AI connections" else "Settings"
+		tabStrip.frame.Visible = not isAi
+		body.Position = UDim2.fromScale(0, if isAi then 0.07 else 0.13)
+		body.Size = UDim2.fromScale(1, if isAi then 0.93 else 0.87)
 		local me = state.me
 		local parts = { state.settingsTab, tostring(me and me.serverTime or 0), tostring(#(state.sessions or {})) }
 		for _, key in
@@ -605,6 +746,19 @@ function Settings.new(ctx: any): any
 		do
 			table.insert(parts, tostring(state.prefs[key]))
 		end
+		table.insert(parts, state.display.panelMode)
+		table.insert(parts, tostring(state.display.taskLines))
+		table.insert(parts, tostring(state.display.layer))
+		table.insert(parts, tostring(state.display.selectLinked))
+		table.insert(parts, tostring(state.display.offlineMode))
+		table.insert(parts, tostring(state.offline.waiting))
+		table.insert(parts, tostring(state.display.folded["offline:details"]))
+		table.insert(parts, tostring(state.ai and state.ai.serverTime or 0))
+		for key, value in state.display.folded do
+			if string.sub(key, 1, 3) == "ai:" then
+				table.insert(parts, key .. tostring(value))
+			end
+		end
 		local next = table.concat(parts, "|")
 		if next == signature then
 			return
@@ -630,8 +784,15 @@ function Settings.new(ctx: any): any
 			buildPlan()
 		elseif state.settingsTab == "support" then
 			buildSupport()
+		elseif state.settingsTab == "ai" then
+			AiConnections.build(add, contentMaid)
 		else
 			buildDevices()
+		end
+		if isAi then
+			stack:lock()
+			stack.frame.CanvasPosition = scroll
+			return
 		end
 		add(Controls.divider(), 200)
 		add(
@@ -639,10 +800,19 @@ function Settings.new(ctx: any): any
 				text = "Log out on this computer",
 				kind = "ghost",
 				onClick = function()
+					local waiting = Store.get().offline.waiting
 					Overlay.confirm({
-						title = "Log out?",
-						body = "This computer signs out. Your lists stay on the server and come back when you log in again.",
-						confirm = "Log out",
+						title = if waiting > 0 then "Changes still waiting" else "Log out?",
+						body = if waiting > 0
+							then string.format(
+								"%d %s haven't reached my server yet. Logging out now throws %s away. Get back online first to keep %s.",
+								waiting,
+								if waiting == 1 then "change" else "changes",
+								if waiting == 1 then "it" else "them",
+								if waiting == 1 then "it" else "them"
+							)
+							else "This computer signs out. Your lists stay on the server and come back when you log in again.",
+						confirm = if waiting > 0 then "Discard and log out" else "Log out",
 						danger = true,
 						onConfirm = Actions.signOut,
 					})

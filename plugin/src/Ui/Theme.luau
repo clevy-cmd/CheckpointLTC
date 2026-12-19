@@ -34,6 +34,8 @@ local function rebuildPalette()
 		sidebar = canvas:Lerp(text, if isDark then 0.035 else 0.03),
 		raised = color(guide.Titlebar),
 		card = canvas:Lerp(text, if isDark then 0.06 else 0.025),
+		button = canvas:Lerp(text, if isDark then 0.11 else 0.06),
+		buttonHover = canvas:Lerp(text, if isDark then 0.17 else 0.1),
 		overlay = Color3.new(0, 0, 0),
 		text = text,
 		subtext = color(guide.SubText),

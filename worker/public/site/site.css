@@ -543,3 +543,11 @@ pre.code .t { color: var(--blue); font-style: normal; font-weight: 700; }
   .now-box { justify-self: start; transform: none; }
   .release { padding: 0 0 48px 24px; }
 }
+
+#ai-connections .copy { grid-column: 1 / -1; max-width: 780px; }
+
+
+.updates .release { border-left: 0; padding-left: 0; }
+.updates .release::before { display: none; }
+.updates .rel-tag { background: none; color: var(--sub); text-transform: none; letter-spacing: normal; }
+.updates .now-box span { text-transform: none; letter-spacing: normal; }

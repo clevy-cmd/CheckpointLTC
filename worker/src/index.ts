@@ -27,6 +27,9 @@ import { cleanup } from "./cleanup";
 import { shareCodeAlphabet } from "./config";
 import { isPaid } from "./oauth";
 import { storeUrl } from "./licence";
+import { mcpFetch } from "./mcp/server";
+import { cleanMcp, coordinator } from "./mcp/service";
+export { McpCoordinator } from "./mcp/Coordinator";
 
 type Authed = (request: Request, env: Env, caller: Caller, ...params: string[]) => Promise<Response>;
 type Open = (request: Request, env: Env, ...params: string[]) => Promise<Response>;
@@ -175,14 +178,28 @@ async function dispatch(request: Request, env: Env): Promise<Response> {
     return (route.handler as Open)(request, env, ...params);
   }
   const caller = await authenticate(request, env);
+  if (env.mcpEnabled === "true" && env.MCP_COORDINATOR) {
+    const gate = await coordinator(env, caller.userId).take([{ key: "shared", label: "Plugin and AI operations", limit: 120, windowMs: 60_000, amount: 1 }]);
+    if (!gate.ok) throw new ApiError("rate_limited", "Your account operation limit was reached.", { retryAfterMs: gate.blocked.retryAfterMs });
+  }
   await enforceRateLimit(env.apiLimiter, String(caller.userId));
   if (route.limiter === "bulk") await enforceRateLimit(env.bulkLimiter, String(caller.userId));
   return (route.handler as Authed)(request, env, caller, ...params);
 }
 
+export async function dispatchBusiness(request: Request, env: Env, caller: Caller): Promise<Response> {
+  const path = new URL(request.url).pathname;
+  const route = routes.find((entry) => entry.method === request.method && entry.pattern.test(path) && (entry.auth || path === "/v1/meta"));
+  if (!route) throw new ApiError("not_found", "Unknown endpoint.");
+  if (route.limiter === "bulk") await enforceRateLimit(env.bulkLimiter, String(caller.userId));
+  return (route.handler as Authed)(request, env, caller, ...(route.pattern.exec(path) || []).slice(1));
+}
+
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
+      const mcp = await mcpFetch(request, env, ctx);
+      if (mcp) return mcp;
       if (new URL(request.url).pathname.startsWith("/media/")) return await serveMedia(request, env);
       return await dispatch(request, env);
     } catch (err) {
@@ -193,5 +210,6 @@ export default {
   },
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     await cleanup(env);
+    if (env.mcpEnabled === "true") await cleanMcp(env);
   },
 } satisfies ExportedHandler<Env>;

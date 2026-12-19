@@ -26,10 +26,11 @@ export async function notificationsPayload(env: Env, caller: Caller) {
   const rows = await env.DB.prepare(
     `SELECT n.id, n.list_id, n.item_id, n.actor_id, n.kind, n.data, n.created_at, n.read_at, l.title AS list_title
        FROM notifications n JOIN lists l ON l.id = n.list_id
-      WHERE n.user_id = ? AND l.deleted_at IS NULL AND n.deleted_at IS NULL AND n.created_at > ?
-      ORDER BY n.id DESC LIMIT ?`,
+      WHERE n.user_id = ?1 AND l.deleted_at IS NULL AND n.deleted_at IS NULL AND n.created_at > ?2
+        AND (?4 IS NULL OR l.id IN (SELECT value FROM json_each(?4)))
+      ORDER BY n.id DESC LIMIT ?3`,
   )
-    .bind(caller.userId, Date.now() - limits.notificationMaxAgeMs, limits.notificationsMax)
+    .bind(caller.userId, Date.now() - limits.notificationMaxAgeMs, limits.notificationsMax, caller.listScope ?? null)
     .all<{
       id: number;
       list_id: string;

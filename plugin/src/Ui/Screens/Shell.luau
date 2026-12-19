@@ -3,6 +3,7 @@
 local Actions = require(script.Parent.Parent.Parent.State.Actions)
 local Config = require(script.Parent.Parent.Parent.Config)
 local Controls = require(script.Parent.Parent.Components.Controls)
+local Dropdown = require(script.Parent.Parent.Components.Dropdown)
 local Files = require(script.Parent.Parent.Parent.Studio.Files)
 local Kit = require(script.Parent.Parent.Kit)
 local Maid = require(script.Parent.Parent.Parent.Core.Maid)
@@ -10,6 +11,7 @@ local Overlay = require(script.Parent.Parent.Components.Overlay)
 local Stack = require(script.Parent.Parent.Layout.Stack)
 local Store = require(script.Parent.Parent.Parent.State.Store)
 local Theme = require(script.Parent.Parent.Theme)
+local Typography = require(script.Parent.Parent.Typography)
 
 local Shell = {}
 
@@ -17,7 +19,12 @@ function Shell.titleBar(ctx: any): any
 	local maid: Maid.Maid = ctx.maid
 	local root = Kit.surface("raised", { Name = "TitleBar" })
 	Kit.paddingXY(0.02, 0.14).Parent = root
-	local left = Kit.frame({ Size = UDim2.fromScale(0.55, 1), Parent = root }, { Kit.row(0.02) })
+	local withAi = true
+	local slot = if withAi then 0.14 else 0.22
+	local left = Kit.frame(
+		{ Size = UDim2.fromScale(if withAi then 0.45 else 0.55, 1), Parent = root },
+		{ Kit.row(0.02) }
+	)
 	local menuButton = Controls.iconButton({
 		icon = "sidebar",
 		tooltip = "Show lists",
@@ -36,7 +43,7 @@ function Shell.titleBar(ctx: any): any
 	local right = Kit.frame({
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(1, 0),
-		Size = UDim2.fromScale(0.45, 1),
+		Size = UDim2.fromScale(if withAi then 0.55 else 0.45, 1),
 		Parent = root,
 	}, {
 		Kit.list(Enum.FillDirection.Horizontal, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center, 0.03),
@@ -48,7 +55,7 @@ function Shell.titleBar(ctx: any): any
 		onClick = function()
 			ctx.openCommandBar()
 		end,
-		props = { Size = UDim2.fromScale(0.22, 1), LayoutOrder = 1, Name = "SearchButton" },
+		props = { Size = UDim2.fromScale(slot, 1), LayoutOrder = 1, Name = "SearchButton" },
 		parent = right,
 	}, maid)
 	local bell = Controls.iconButton({
@@ -57,7 +64,7 @@ function Shell.titleBar(ctx: any): any
 		onClick = function()
 			Actions.showView("notifications")
 		end,
-		props = { Size = UDim2.fromScale(0.22, 1), LayoutOrder = 2 },
+		props = { Size = UDim2.fromScale(slot, 1), LayoutOrder = 2 },
 		parent = right,
 	}, maid)
 	local refresh = Controls.iconButton({
@@ -66,16 +73,27 @@ function Shell.titleBar(ctx: any): any
 		onClick = function()
 			Actions.refresh(false)
 		end,
-		props = { Size = UDim2.fromScale(0.22, 1), LayoutOrder = 3 },
+		props = { Size = UDim2.fromScale(slot, 1), LayoutOrder = 3 },
 		parent = right,
 	}, maid)
+	local aiButton = if withAi
+		then Controls.iconButton({
+			icon = "ai",
+			tooltip = "AI connections",
+			onClick = function()
+				Actions.openSettings("ai")
+			end,
+			props = { Size = UDim2.fromScale(slot, 1), LayoutOrder = 4, Name = "AiButton" },
+			parent = right,
+		}, maid)
+		else nil
 	local settingsButton = Controls.iconButton({
 		icon = "settings",
 		tooltip = "Settings, help and support",
 		onClick = function()
-			Actions.openSettings(nil)
+			Actions.openSettings(if Store.get().settingsTab == "ai" then "preferences" else nil)
 		end,
-		props = { Size = UDim2.fromScale(0.22, 1), LayoutOrder = 4, Name = "SettingsButton" },
+		props = { Size = UDim2.fromScale(slot, 1), LayoutOrder = 5, Name = "SettingsButton" },
 		parent = right,
 	}, maid)
 	if ctx.onClose then
@@ -83,7 +101,7 @@ function Shell.titleBar(ctx: any): any
 			icon = "close",
 			tooltip = "Close the window",
 			onClick = ctx.onClose,
-			props = { Size = UDim2.fromScale(0.22, 1), LayoutOrder = 5 },
+			props = { Size = UDim2.fromScale(slot, 1), LayoutOrder = 6 },
 			parent = right,
 		}, maid)
 	end
@@ -99,7 +117,12 @@ function Shell.titleBar(ctx: any): any
 			bell.setVisible(ready)
 			refresh.setVisible(ready)
 			settingsButton.setVisible(ready)
+			if aiButton then
+				aiButton.setVisible(ready)
+				aiButton.setActive(state.view == "settings" and state.settingsTab == "ai")
+			end
 			bell.setBadge(Actions.notificationCount(state))
+			title.Visible = state.display.panelMode ~= "dock"
 			title.Text = if not Config.isTestBuild and state.environment ~= "production"
 				then Config.productName .. "  ·  " .. state.environment
 				else Config.productName
@@ -109,7 +132,7 @@ function Shell.titleBar(ctx: any): any
 end
 
 local function newListMenu()
-	local items: { Overlay.MenuItem } = {
+	local items: { Dropdown.Item } = {
 		{
 			text = "Blank list",
 			run = function()
@@ -165,7 +188,7 @@ local function newListMenu()
 			end,
 		},
 	}
-	Overlay.menu(items)
+	Dropdown.open(items)
 end
 
 function Shell.sidebar(ctx: any): any
@@ -215,6 +238,25 @@ function Shell.sidebar(ctx: any): any
 		props = { Position = UDim2.fromScale(0, 0.55), Size = UDim2.fromScale(1, 0.45), ZIndex = 45 },
 	})
 	versionLabel.Parent = footer
+	local function layoutBands()
+		local total = root.AbsoluteSize.Y
+		if total <= 0 then
+			return
+		end
+		local topPx = Typography.lineHeight("label") * (if total < 240 then 1.6 else 2.2)
+		local footerPx = if total > topPx * 6
+			then Typography.lineHeight("label") * 2.3 + Typography.lineHeight("hint") * 1.3
+			else 0
+		local gapPx = Typography.lineHeight("hint") * 0.2
+		top.Size = UDim2.fromScale(1, topPx / total)
+		holder.Position = UDim2.fromScale(0, (topPx + gapPx) / total)
+		holder.Size = UDim2.fromScale(1, math.max(0.05, (total - topPx - gapPx * 2 - footerPx) / total))
+		footer.Visible = footerPx > 0
+		footer.Position = UDim2.fromScale(0, 1 - footerPx / total)
+		footer.Size = UDim2.fromScale(1, footerPx / total)
+	end
+	maid:give(root:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutBands))
+	maid:give(Typography.onResized(layoutBands))
 	local shownUpdate: string? = nil
 	local versionHit =
 		Kit.hitbox({ Position = versionLabel.Position, Size = versionLabel.Size, ZIndex = 46, Parent = footer })
@@ -317,6 +359,11 @@ function Shell.sidebar(ctx: any): any
 			end
 		end
 		table.insert(parts, tostring(Actions.notificationCount(state)))
+		for key, value in state.display.folded do
+			if string.sub(key, 1, 8) == "sidebar:" then
+				table.insert(parts, key .. tostring(value))
+			end
+		end
 		local nextSignature = table.concat(parts, "|")
 		if nextSignature == signature then
 			return
@@ -328,8 +375,52 @@ function Shell.sidebar(ctx: any): any
 		local function title(text: string)
 			stack:add(Controls.sectionTitle(text, { ZIndex = 46 }), Kit.rows.section)
 		end
+		local function group(text: string, foldedByDefault: boolean?): boolean
+			local key = "sidebar:" .. text
+			local folded = Actions.isFolded(key, foldedByDefault)
+			local row = Kit.frame({ ZIndex = 46 })
+			local face = Kit.surface("hover", { BackgroundTransparency = 1, ZIndex = 46, Parent = row })
+			face.Name = "Hover"
+			Kit.label({
+				text = "›",
+				role = "label",
+				token = "dim",
+				align = Enum.TextXAlignment.Center,
+				noPeek = true,
+				props = {
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.fromScale(0.035, 0.5),
+					Size = UDim2.fromScale(0.07, 1),
+					Rotation = if folded then 0 else 90,
+					ZIndex = 47,
+					Parent = row,
+				},
+			})
+			local label = Controls.sectionTitle(
+				text,
+				{ Position = UDim2.fromScale(0.07, 0), Size = UDim2.fromScale(0.93, 1), ZIndex = 47 }
+			)
+			label.Parent = row
+			local hit = Kit.hitbox({ ZIndex = 49, Parent = row })
+			rowMaid:give(hit.MouseEnter:Connect(function()
+				if not Overlay.isCovered(hit) then
+					face.BackgroundTransparency = 0
+				end
+			end))
+			rowMaid:give(hit.MouseLeave:Connect(function()
+				face.BackgroundTransparency = 1
+			end))
+			rowMaid:give(hit.Activated:Connect(function()
+				Actions.setFolded({ key }, not folded, foldedByDefault)
+			end))
+			stack:add(row, Kit.rows.section)
+			return folded
+		end
+		local function isActive(summary: Store.ListSummary): boolean
+			return state.view == "list" and state.listId == summary.id
+		end
 		local function listRow(summary: Store.ListSummary)
-			local active = state.view == "list" and state.listId == summary.id
+			local active = isActive(summary)
 			local doneCount, itemCount = countsOf(state, summary)
 			local done = if itemCount > 0 then string.format("  %d/%d", doneCount, itemCount) else ""
 			stack:add(
@@ -396,14 +487,21 @@ function Shell.sidebar(ctx: any): any
 				end
 			end
 		end
-		if #pinned > 0 then
-			title("This game")
-			for _, summary in pinned do
-				listRow(summary)
+		local function rows(summaries: { Store.ListSummary }, folded: boolean, skip: ((Store.ListSummary) -> boolean)?)
+			for _, summary in summaries do
+				if (not folded or isActive(summary)) and not (skip and skip(summary)) then
+					listRow(summary)
+				end
 			end
 		end
-		title("My lists")
-		if #active == 0 and #pinned == 0 then
+		local function pinnedHere(summary: Store.ListSummary): boolean
+			return summary.placeId == game.PlaceId and game.PlaceId > 0
+		end
+		if #pinned > 0 then
+			rows(pinned, group("This game"))
+		end
+		local myFolded = group("My lists")
+		if #active == 0 and #pinned == 0 and not myFolded then
 			local empty = Kit.label({
 				text = "No lists yet. Press New list to make one.",
 				role = "meta",
@@ -413,30 +511,15 @@ function Shell.sidebar(ctx: any): any
 			})
 			stack:add(empty, Kit.rows.sidebarRow * 0.8)
 		end
-		for _, summary in active do
-			listRow(summary)
-		end
+		rows(active, myFolded)
 		if #home.assigned > 0 then
-			title("Assigned to me")
-			for _, summary in home.assigned do
-				if not (summary.placeId == game.PlaceId and game.PlaceId > 0) then
-					listRow(summary)
-				end
-			end
+			rows(home.assigned, group("Assigned to me"), pinnedHere)
 		end
 		if #home.opened > 0 then
-			title("Opened by code")
-			for _, summary in home.opened do
-				if not (summary.placeId == game.PlaceId and game.PlaceId > 0) then
-					listRow(summary)
-				end
-			end
+			rows(home.opened, group("Opened by code"), pinnedHere)
 		end
 		if #archived > 0 then
-			title("Archived")
-			for _, summary in archived do
-				listRow(summary)
-			end
+			rows(archived, group("Archived", true))
 		end
 		stack:lock()
 	end

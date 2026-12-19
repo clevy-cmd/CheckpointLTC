@@ -8,8 +8,11 @@ local App = require(script.Ui.App)
 local Auth = require(script.Api.Auth)
 local Client = require(script.Api.Client)
 local Config = require(script.Config)
+local Dropdown = require(script.Ui.Components.Dropdown)
+local LinkFocus = require(script.Studio.LinkFocus)
 local Links = require(script.Studio.Links)
 local Maid = require(script.Core.Maid)
+local Overlay = require(script.Ui.Components.Overlay)
 local Store = require(script.State.Store)
 local Theme = require(script.Ui.Theme)
 local Window = require(script.Ui.Layout.Window)
@@ -30,12 +33,23 @@ local button =
 	toolbar:CreateButton(Config.widgetId, "Shared to do lists for your team", Config.icons.toolbar, Config.buttonText)
 button.ClickableWhenViewportHidden = true
 
-local window = Window.new(maid)
+local window = Window.new(maid, plugin)
 local widget = window.gui
+Overlay.setMouseSource(window.mouse)
+Actions.setDisplay("panelMode", window.mode())
+maid:give(window.modeChanged:connect(function(mode)
+	Actions.setDisplay("panelMode", mode)
+end).disconnect)
+Actions.setDisplay("layer", window.stacking().level)
+maid:give(window.layerChanged:connect(function(level)
+	Actions.setDisplay("layer", level)
+end).disconnect)
+maid:give(window.focusLost:connect(Dropdown.close).disconnect)
+LinkFocus.start(maid)
 
 local handle = App.mount(widget, plugin, maid, window.host, function()
 	widget.Enabled = false
-end)
+end, window.setMode, { info = window.stacking, move = window.restack })
 window.attachDrag(handle.titleBar)
 
 local badgeShown = false
@@ -79,8 +93,8 @@ action("CommandBar", Config.productName .. ": Command bar", "Jump to any list, t
 end)
 action(
 	"AddFromSelection",
-	Config.productName .. ": Add task from selection",
-	"Adds a task linked to what is selected",
+	Config.productName .. ": Link selection to a new task",
+	"Links what is selected, then you type the task",
 	function()
 		widget.Enabled = true
 		handle.addFromSelection()

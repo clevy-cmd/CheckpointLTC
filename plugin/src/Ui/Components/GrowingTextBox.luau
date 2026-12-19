@@ -56,6 +56,20 @@ local function legacyFont(): Enum.Font
 	return Enum.Font.BuilderSans
 end
 
+local function clipAncestor(instance: Instance): GuiObject?
+	local node = instance.Parent
+	while node do
+		if node:IsA("LayerCollector") then
+			return nil
+		end
+		if node:IsA("GuiObject") and (node.ClipsDescendants or node:IsA("ScrollingFrame")) then
+			return node
+		end
+		node = node.Parent
+	end
+	return nil
+end
+
 function GrowingTextBox.new(options: Options, maid: Maid.Maid): GrowingTextBox
 	local z = options.zIndex or 20
 	local slot = Kit.frame({ Parent = options.parent, ClipsDescendants = false, ZIndex = z })
@@ -155,6 +169,10 @@ function GrowingTextBox.new(options: Options, maid: Maid.Maid): GrowingTextBox
 	end
 
 	maid:give(input:GetPropertyChangedSignal("Text"):Connect(function()
+		if not options.multiline and string.find(input.Text, "[\r\n]") then
+			input.Text = string.gsub(input.Text, "[\r\n]", "")
+			return
+		end
 		local limit = options.maxLength()
 		if utf8.len(input.Text) and (utf8.len(input.Text) :: number) > limit then
 			local cut = utf8.offset(input.Text, limit + 1)
@@ -258,11 +276,59 @@ function GrowingTextBox.lineCount(self: GrowingTextBox, width: number?): number
 	return math.max(1, math.floor(bounds / lineHeight + 0.5))
 end
 
+function GrowingTextBox.growLines(self: GrowingTextBox): number
+	local fixed = self.options.maxLines
+	if fixed then
+		return fixed
+	end
+	local lineHeight = self:lineHeight()
+	local clip = clipAncestor(self.slot)
+	local minimum = Config.interaction.minGrowLines
+	if self.options.fill then
+		local height = if clip then clip.AbsoluteSize.Y else Config.widget.defaultHeight
+		return math.max(minimum, math.floor(height * 0.7 / lineHeight))
+	end
+	local above, below = self:room()
+	return math.max(minimum, 1 + math.floor((math.max(above, below) - lineHeight) / lineHeight))
+end
+
+function GrowingTextBox.room(self: GrowingTextBox): (number, number)
+	local clip = clipAncestor(self.slot)
+	local top = self.slot.AbsolutePosition.Y
+	local bottom = top + self.slot.AbsoluteSize.Y
+	if not clip then
+		return top, 0
+	end
+	return top - clip.AbsolutePosition.Y, clip.AbsolutePosition.Y + clip.AbsoluteSize.Y - bottom
+end
+
+function GrowingTextBox.actionShare(self: GrowingTextBox, slotWidth: number?): number
+	if not self.options.action then
+		return 0
+	end
+	local width = slotWidth or self.slot.AbsoluteSize.X
+	local height = self.slot.AbsoluteSize.Y
+	if width <= 0 or height <= 0 or self.options.fill then
+		return actionShare
+	end
+	return math.clamp(height * 1.15 / width, 0.04, actionShare)
+end
+
+function GrowingTextBox.fitAction(self: GrowingTextBox)
+	local button = self.actionButton
+	if not button then
+		return
+	end
+	local share = self:actionShare()
+	button.Size = UDim2.fromScale(share, 1)
+	self.box.Size = UDim2.fromScale(1 - share - 0.015, self.box.Size.Y.Scale)
+end
+
 function GrowingTextBox.fitHeight(self: GrowingTextBox, slotWidth: number, collapsedLines: number?): number
-	local share = if self.options.action then 1 - actionShare - 0.015 else 1
+	local share = if self.options.action then 1 - self:actionShare(slotWidth) - 0.015 else 1
 	local inner = slotWidth * share * 0.94 * 0.9
 	local lines = self:lineCount(inner)
-	local cap = math.min(self.options.maxLines or Config.interaction.maxFillLines, collapsedLines or math.huge)
+	local cap = math.min(self:growLines(), collapsedLines or math.huge)
 	local lineHeight = self:lineHeight()
 	if lines > cap then
 		return cap * lineHeight / 0.9 + lineHeight * 0.1
@@ -287,6 +353,7 @@ function GrowingTextBox.measure(self: GrowingTextBox)
 	if slotHeight <= 0 then
 		return
 	end
+	self:fitAction()
 	local focused = self.input:IsFocused()
 	local fill = self.options.fill == true
 	local lines = if focused or fill then self:lineCount() else 1
@@ -322,11 +389,17 @@ function GrowingTextBox.measure(self: GrowingTextBox)
 			face.Size = UDim2.fromScale(1, math.min(1, lineHeight * 2.3 / slotHeight))
 		end
 	else
-		local maxLines = Config.interaction.maxInputLines
+		local maxLines = self:growLines()
 		local shown = math.min(lines, maxLines)
 		local growth = lineHeight / slotHeight
 		local scaleY = 1 + (shown - 1) * growth
+		local above, below = self:room()
+		local edge = if below > above then 0 else 1
+		self.box.AnchorPoint = Vector2.new(0, edge)
+		self.box.Position = UDim2.fromScale(0, edge)
 		self.box.Size = UDim2.fromScale(self.box.Size.X.Scale, scaleY)
+		self.counter.AnchorPoint = Vector2.new(1, edge)
+		self.counter.Position = UDim2.fromScale(1, 1 - edge)
 		self.counter.Size = UDim2.fromScale(0.3, 0.5 / scaleY)
 		self:setFloating(scaleY > 1.01)
 		local contentHeight = lines * lineHeight + slotHeight * 0.5

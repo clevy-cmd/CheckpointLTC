@@ -9,7 +9,6 @@ local Config = require(script.Parent.Parent.Config)
 local ReportsModule = {}
 
 local moduleSource = [=[
--- CheckpointLTC in game reports, by LTCLevTec
 
 local HttpService = game:GetService("HttpService")
 local MemoryStoreService = game:GetService("MemoryStoreService")
@@ -22,10 +21,6 @@ local API_URL = "{{API_URL}}/v1/game/reports"
 local SECRET_NAME = "CheckpointLTC"
 local MAX_LENGTH = 500
 
--- ONE REPORT PER PLAYER PER HOUR, ACROSS EVERY SERVER OF YOUR GAME.
--- THIS LIMIT IS REQUIRED. DO NOT CHANGE IT, DO NOT REMOVE IT.
--- THE CHECKPOINTLTC SERVER CHECKS IT TOO. IF ONE PLAYER SENDS WAY MORE THAN THIS,
--- THE SERVER TREATS YOUR GAME KEY AS STOLEN, TURNS IT OFF, AND YOU HAVE TO MAKE A NEW ONE.
 local ONE_REPORT_EVERY_SECONDS = 3600
 
 local Reports = {}
@@ -163,17 +158,8 @@ return Reports
 ]=]
 
 local loaderSource = [=[
--- CheckpointLTC in game reports, by LTCLevTec
 
--- KEEP YOUR GAME KEY OUT OF EVERY OTHER SCRIPT. THIS SERVER SCRIPT IS THE ONLY PLACE IT CAN GO.
--- BEST: PUT IT IN YOUR GAME'S SECRETS STORE INSTEAD, THEN CLEAR THE gameKey LINE BELOW.
---   Creator Dashboard > your game > Secrets > Create Secret
---   Name: CheckpointLTC   Secret: your ltcg_ key   Domain: {{DOMAIN}}
---   For Studio playtests: File > Experience Settings > Security > Local Secrets, same name
--- A key in Secrets can't be read by collaborators or anyone who gets a copy of this place.
 
--- ONE REPORT PER PLAYER PER HOUR. THIS LIMIT IS REQUIRED AND CANNOT BE CHANGED.
--- IF ONE PLAYER FLOODS REPORTS, THE CHECKPOINTLTC SERVER TURNS YOUR KEY OFF AND YOU MAKE A NEW ONE.
 
 require(script.Parent:WaitForChild("CheckpointLTCReports")).start({
 	gameKey = "{{GAME_KEY}}",

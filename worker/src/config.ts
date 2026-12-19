@@ -28,6 +28,7 @@ export const limits = {
   searchMaxResults: 100,
   myTasksMaxResults: 300,
   trashMs: 30 * 24 * 60 * 60 * 1000,
+  requestKeyKeptMs: 8 * 24 * 60 * 60 * 1000,
   presenceTtlMs: 3 * 60 * 1000,
   exportTtlMs: 10 * 60 * 1000,
   importMaxItems: 500,

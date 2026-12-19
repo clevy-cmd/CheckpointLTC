@@ -3,6 +3,7 @@
 local HttpService = game:GetService("HttpService")
 
 local Config = require(script.Parent.Parent.Config)
+local Signal = require(script.Parent.Parent.Core.Signal)
 
 export type ApiError = {
 	code: string,
@@ -18,6 +19,18 @@ export type Options = { timeout: number?, attempts: number? }
 local Http = {}
 
 Http.null = "@@checkpointltc.null@@"
+
+Http.reached = Signal.new() :: Signal.Signal<boolean>
+
+local unreachableStatus = { [502] = true, [503] = true, [504] = true }
+
+function Http.unreachable(result: Result): boolean
+	if result.ok then
+		return false
+	end
+	local err = result.error
+	return err.code == "network" or err.code == "timeout" or unreachableStatus[err.status] == true
+end
 
 local idempotentMethods = { GET = true, PUT = true, DELETE = true }
 local retryableStatus = { [429] = true, [500] = true, [502] = true, [503] = true, [504] = true }
@@ -44,7 +57,6 @@ local function requestWithTimeout(options: { [string]: any }, timeout: number): 
 	local success, response = false, "timeout" :: any
 	local caller = coroutine.running()
 
-	-- RequestAsync can fail instantly (playtest client), so only wake the caller if it's actually asleep
 	task.spawn(function()
 		local ok, result = pcall(HttpService.RequestAsync, HttpService, options :: any)
 		if finished then
@@ -99,30 +111,7 @@ local function backoff(attempt: number): number
 	return math.min(base, Config.network.backoffMaxSeconds) * (0.75 + math.random() * 0.5)
 end
 
-function Http.request(
-	method: string,
-	path: string,
-	headers: { [string]: string },
-	payload: any?,
-	settings: Options?
-): Result
-	local options = {
-		Url = Config.apiBaseUrl .. path,
-		Method = method,
-		Headers = headers,
-		Body = encode(payload),
-	}
-	options.Headers["Content-Type"] = "application/json"
-	options.Headers["X-Plugin-Version"] = Config.version
-	if Config.buildKey then
-		options.Headers["X-Build-Key"] = Config.buildKey
-	end
-
-	local timeout = if settings and settings.timeout then settings.timeout else Config.network.timeoutSeconds
-	local attempts = if settings and settings.attempts
-		then settings.attempts
-		elseif idempotentMethods[method] then Config.network.maxAttempts
-		else 1
+local function send(options: { [string]: any }, timeout: number, attempts: number): Result
 	local last: Result = failure("network", "I couldn't reach the server.")
 
 	for attempt = 1, attempts do
@@ -158,6 +147,40 @@ function Http.request(
 		end
 	end
 	return last
+end
+
+function Http.request(
+	method: string,
+	path: string,
+	headers: { [string]: string },
+	payload: any?,
+	settings: Options?
+): Result
+	local options = {
+		Url = Config.apiBaseUrl .. path,
+		Method = method,
+		Headers = headers,
+		Body = encode(payload),
+	}
+	options.Headers["Content-Type"] = "application/json"
+	options.Headers["X-Plugin-Version"] = Config.version
+	if Config.buildKey then
+		options.Headers["X-Build-Key"] = Config.buildKey
+	end
+
+	local timeout = if settings and settings.timeout then settings.timeout else Config.network.timeoutSeconds
+	local attempts = if settings and settings.attempts
+		then settings.attempts
+		elseif idempotentMethods[method] then Config.network.maxAttempts
+		else 1
+	local simulated = Config.isTestBuild and script.Parent.Parent:GetAttribute("SimulateOffline") == true
+	local result = if simulated
+		then failure("network", "I couldn't reach the server. Check your connection and try again.", 0)
+		else send(options, timeout, attempts)
+	if not (result.ok == false and result.error.code == "http_blocked") then
+		Http.reached:fire(not Http.unreachable(result))
+	end
+	return result
 end
 
 return Http

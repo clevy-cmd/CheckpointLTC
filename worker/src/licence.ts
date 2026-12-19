@@ -48,7 +48,7 @@ export async function seal(env: Env, text: string): Promise<string> {
   return base64Url(out);
 }
 
-async function unseal(env: Env, sealed: string): Promise<string> {
+export async function unseal(env: Env, sealed: string): Promise<string> {
   const padded = sealed.replace(/-/g, "+").replace(/_/g, "/");
   const bytes = Uint8Array.from(atob(padded + "=".repeat((4 - (padded.length % 4)) % 4)), (c) => c.charCodeAt(0));
   const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, await aesKey(env), bytes.slice(12));

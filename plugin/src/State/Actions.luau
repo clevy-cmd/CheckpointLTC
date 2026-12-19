@@ -5,6 +5,7 @@ local Base64 = require(script.Parent.Parent.Core.Base64)
 local Client = require(script.Parent.Parent.Api.Client)
 local Config = require(script.Parent.Parent.Config)
 local Debounce = require(script.Parent.Parent.Core.Debounce)
+local Offline = require(script.Parent.Offline)
 local Signal = require(script.Parent.Parent.Core.Signal)
 local Store = require(script.Parent.Store)
 local Time = require(script.Parent.Parent.Core.Time)
@@ -82,9 +83,17 @@ local function handleCommonFailure(result: Result): boolean
 end
 
 local function fail(result: Result)
-	if not handleCommonFailure(result) then
-		Actions.toast("error", errorMessage(result))
+	if handleCommonFailure(result) then
+		return
 	end
+	if Offline.enabled() and Offline.unreachable(result) then
+		Actions.toast(
+			"warning",
+			"That needs a connection. Tasks you add, edit, tick or move still save on this computer and sync when you're back."
+		)
+		return
+	end
+	Actions.toast("error", errorMessage(result))
 end
 
 Actions.fail = fail
@@ -237,8 +246,9 @@ local function applyDetail(data: any)
 	if type(data) ~= "table" or not data.list then
 		return
 	end
-	local detail = mergeDetail(data :: Detail)
+	local detail = Offline.overlay(mergeDetail(data :: Detail)) :: Detail
 	sortItems(detail.items)
+	Offline.rememberDetail(detail)
 	rememberPeople(data.people)
 	local ids = table.clone(detail.list.autoAssignees or {})
 	for _, item in detail.items do
@@ -281,8 +291,10 @@ local function applyDelta(data: any)
 			end
 		end
 	end
+	copy = Offline.overlay(copy)
 	sortItems(copy.items)
 	Store.set({ detail = counted(copy) })
+	Offline.rememberDetail(copy)
 	redraw()
 	syncOpenComments()
 end
@@ -353,21 +365,168 @@ function Actions.loadPreferences()
 	end)
 end
 
+local prefPending: { [string]: any } = {}
+local prefBefore: { [string]: { value: any } } = {}
+local prefSerial, prefBusy, prefDue = 0, false, false
+local prefWaiting = false
+
+local function flushPreferences()
+	if prefBusy then
+		prefDue = next(prefPending) ~= nil
+		return
+	end
+	if next(prefPending) == nil then
+		return
+	end
+	local patch = prefPending
+	prefPending = {}
+	prefBusy, prefDue = true, false
+	task.spawn(function()
+		local ok, result = pcall(Client.savePreferences, patch)
+		prefBusy = false
+		if ok and not result.ok and Offline.enabled() and Offline.unreachable(result) then
+			for key, value in patch do
+				if prefPending[key] == nil then
+					prefPending[key] = value
+				end
+			end
+			prefWaiting = true
+			return
+		end
+		local rollback = table.clone(Store.get().prefs)
+		for key in patch do
+			if prefPending[key] == nil then
+				local before = prefBefore[key]
+				prefBefore[key] = nil
+				if not (ok and result.ok) and before then
+					rollback[key] = before.value
+				end
+			end
+		end
+		if not (ok and result.ok) then
+			Store.set({ prefs = rollback })
+			changed()
+			if ok then
+				fail(result)
+			end
+		end
+		if prefDue then
+			flushPreferences()
+		end
+	end)
+end
+
+Client.reached:connect(function(reached: boolean)
+	if reached and prefWaiting and alive then
+		prefWaiting = false
+		flushPreferences()
+	end
+end)
+
 function Actions.setPreference(key: string, value: any)
 	local prefs = table.clone(Store.get().prefs)
-	local before = prefs[key]
+	if not prefBefore[key] then
+		prefBefore[key] = { value = prefs[key] }
+	end
 	prefs[key] = value
 	Store.set({ prefs = prefs })
 	changed()
-	task.spawn(function()
-		local result = Client.savePreferences({ [key] = value })
-		if not result.ok then
-			local rollback = table.clone(Store.get().prefs)
-			rollback[key] = before
-			Store.set({ prefs = rollback })
-			fail(result)
+	prefPending[key] = if value == nil then Client.null else value
+	prefSerial += 1
+	local serial = prefSerial
+	task.delay(Config.interaction.debounceSeconds, function()
+		if prefSerial == serial then
+			flushPreferences()
 		end
 	end)
+end
+
+local displayKey = "display"
+local maxFolded = 400
+local taskLineChoices = { 0, 1, 2, 3, 5 }
+
+local function saveDisplay(display: Store.Display)
+	Auth.setSetting(displayKey, {
+		taskLines = display.taskLines,
+		folded = display.folded,
+		selectLinked = display.selectLinked,
+		offlineMode = display.offlineMode,
+	})
+end
+
+function Actions.loadDisplay()
+	local saved = Auth.getSetting(displayKey)
+	local display = table.clone(Store.get().display)
+	display.folded = {}
+	if type(saved) == "table" then
+		if table.find(taskLineChoices, saved.taskLines) then
+			display.taskLines = saved.taskLines
+		end
+		if type(saved.selectLinked) == "boolean" then
+			display.selectLinked = saved.selectLinked
+		end
+		if type(saved.offlineMode) == "boolean" then
+			display.offlineMode = saved.offlineMode
+		end
+		if type(saved.folded) == "table" then
+			for key, value in saved.folded do
+				if type(key) == "string" and type(value) == "boolean" then
+					display.folded[key] = value
+				end
+			end
+		end
+	end
+	Store.set({ display = display })
+end
+
+function Actions.setDisplay(key: string, value: any)
+	local display = table.clone(Store.get().display) :: any
+	display[key] = value
+	Store.set({ display = display })
+	if key ~= "panelMode" and key ~= "layer" then
+		saveDisplay(display)
+	end
+	if key == "offlineMode" then
+		if value then
+			local state = Store.get()
+			Offline.rememberHome(state.home)
+			Offline.rememberDetail(state.detail)
+		else
+			Offline.clearCache()
+		end
+	end
+	changed()
+end
+
+function Actions.isFolded(key: string, default: boolean?): boolean
+	local value = Store.get().display.folded[key]
+	if value == nil then
+		return default == true
+	end
+	return value
+end
+
+function Actions.setFolded(keys: { string }, folded: boolean, default: boolean?)
+	local display = table.clone(Store.get().display)
+	local nextFolded = table.clone(display.folded)
+	for _, key in keys do
+		nextFolded[key] = if folded == (default == true) then nil else folded
+	end
+	local count = 0
+	for _ in nextFolded do
+		count += 1
+	end
+	if count > maxFolded then
+		local kept = {}
+		for _, key in keys do
+			kept[key] = nextFolded[key]
+		end
+		nextFolded = kept
+	end
+	display.folded = nextFolded
+	Store.set({ display = display })
+	saveDisplay(display)
+	changed()
 end
 
 function Actions.refreshHome(silent: boolean?)
@@ -379,7 +538,14 @@ function Actions.refreshHome(silent: boolean?)
 		if result.ok then
 			Store.clear("homeError")
 			Store.set({ home = result.data })
+			Offline.rememberHome(result.data)
 			redraw()
+		elseif Offline.enabled() and Offline.unreachable(result) and Offline.cachedHome() then
+			if Store.get().home == nil then
+				Store.clear("homeError")
+				Store.set({ home = Offline.cachedHome() })
+				redraw()
+			end
 		elseif not handleCommonFailure(result) then
 			if Store.get().home == nil then
 				Store.set({ homeError = errorMessage(result) })
@@ -425,8 +591,81 @@ end
 local panelOpen = false
 local lastListWaiting: string? = nil
 
+local stopOffline: (() -> ())? = nil
+
+local function startOffline(userId: number)
+	if not stopOffline then
+		Offline.start({
+			applied = function(listId: string, key: string, item: { [string]: any }?)
+				if not item then
+					return
+				end
+				patchItem(listId, key, function()
+					return item :: any
+				end)
+				if key ~= item.id and Store.get().drawerItemId == key then
+					Store.set({ drawerItemId = item.id })
+				end
+				changed()
+			end,
+			finished = function(lists: { [string]: boolean })
+				local listId = Store.get().listId
+				if listId and lists[listId] then
+					Actions.loadDetail(listId, true)
+				end
+				Actions.refreshHome(true)
+			end,
+			toast = function(kind: string, text: string)
+				Actions.toast(kind :: ToastKind, text)
+			end,
+		}, function(stop)
+			stopOffline = stop
+		end)
+	end
+	local dropped = Offline.load(userId)
+	if dropped > 0 then
+		Actions.toast(
+			"warning",
+			if dropped == 1
+				then "1 change waited more than 7 days without a connection, so it was dropped."
+				else string.format(
+					"%d changes waited more than 7 days without a connection, so they were dropped.",
+					dropped
+				)
+		)
+	end
+end
+
+function Actions.syncNow()
+	if Offline.isDown() then
+		task.spawn(Client.meta)
+	else
+		Offline.flush()
+	end
+end
+
+function Actions.offlineConflicts(): { Offline.Conflict }
+	return Offline.conflictList()
+end
+
+function Actions.resolveConflict(conflict: Offline.Conflict, keepMine: boolean)
+	Offline.resolve(conflict, keepMine)
+	if not keepMine then
+		local listId = Store.get().listId
+		if listId == conflict.entry.listId then
+			Actions.loadDetail(listId, true)
+		end
+	end
+end
+
+function Actions.offlineSavedLists(): number
+	return Offline.savedCount()
+end
+
 local function afterSignIn()
 	Store.set({ phase = "ready", needsPurchase = false })
+	startOffline(Store.get().userId)
+	task.delay(1, Offline.flush)
 	Actions.loadSeenDue()
 	Actions.loadPreferences()
 	Actions.loadMe()
@@ -458,6 +697,7 @@ end
 function Actions.boot()
 	local userId = Auth.currentUserId()
 	Store.set({ userId = userId })
+	Actions.loadDisplay()
 	task.spawn(loadMeta)
 	if userId <= 0 then
 		Store.set({ phase = "signedOut" })
@@ -539,6 +779,7 @@ function Actions.cancelLogin()
 end
 
 function Actions.signOut()
+	Offline.discard()
 	task.spawn(function()
 		Client.signOutHere()
 		signOutLocally()
@@ -598,8 +839,28 @@ function Actions.loadDetail(listId: string, quiet: boolean?)
 		if not quiet then
 			Store.set({ detailLoading = Store.get().detail == nil or (Store.get().detail :: any).list.id ~= listId })
 		end
+		local function fromCache(): boolean
+			local cached = Offline.cachedDetail(listId)
+			if not cached then
+				return false
+			end
+			applyDetail(table.clone(cached))
+			return true
+		end
+		if Offline.enabled() and Offline.isDown() then
+			if not fromCache() then
+				Store.set({
+					detailLoading = false,
+					detailError = "You're offline, and this list isn't saved on this computer yet. It opens once you're back online.",
+				})
+			end
+			return
+		end
 		local result = Client.getList(listId)
 		if not alive or Store.get().listId ~= listId then
+			return
+		end
+		if not result.ok and Offline.enabled() and Offline.unreachable(result) and fromCache() then
 			return
 		end
 		if result.ok then
@@ -711,6 +972,12 @@ local function pollNow(silent: boolean?, options: RefreshOptions)
 			if result.error.status == 404 and result.error.code == "not_found" then
 				pollSupported = false
 				legacyRefresh(silent, options.background)
+			elseif Offline.enabled() and Offline.unreachable(result) then
+				if Store.get().home == nil and Offline.cachedHome() then
+					Store.clear("homeError")
+					Store.set({ home = Offline.cachedHome() })
+					redraw()
+				end
 			elseif not handleCommonFailure(result) then
 				if Store.get().home == nil then
 					Store.set({ homeError = errorMessage(result) })
@@ -723,6 +990,7 @@ local function pollNow(silent: boolean?, options: RefreshOptions)
 		local data = result.data
 		Store.clear("homeError")
 		Store.set({ home = data.home })
+		Offline.rememberHome(data.home)
 		applyNotifications(data.notifications)
 		redraw()
 		local changes = data.changes
@@ -782,6 +1050,52 @@ function Actions.openDrawer(itemId: string?)
 	changed()
 end
 
+local function markWaiting(listId: string, itemId: string)
+	local queued = Offline.has(itemId)
+	patchItem(listId, itemId, function(item)
+		item.pending = nil
+		item.waiting = if queued then true else nil
+		return item
+	end)
+end
+
+local function queueFullToast()
+	Actions.toast(
+		"warning",
+		string.format(
+			"%d changes are already waiting on this computer. Get back online so they can sync before making more.",
+			Offline.maxChanges
+		)
+	)
+end
+
+local function currentItem(listId: string, itemId: string): Item?
+	local detail = Store.get().detail
+	if not detail or detail.list.id ~= listId then
+		return nil
+	end
+	local index = findItemIndex(detail, itemId)
+	return if index then detail.items[index] else nil
+end
+
+local function queueChange(listId: string, itemId: string, change: Offline.Change): boolean
+	local item = currentItem(listId, itemId)
+	if not item then
+		return false
+	end
+	if not Offline.record(listId, itemId, item :: any, change) then
+		return false
+	end
+	pendingItems[itemId] = nil
+	markWaiting(listId, itemId)
+	changed()
+	return true
+end
+
+local function canQueue(itemId: string): boolean
+	return string.sub(itemId, 1, 5) ~= "temp:" or Offline.has(itemId)
+end
+
 function Actions.addItem(text: string, fields: { [string]: any }?)
 	local listId, detail = currentDetail()
 	if not listId or not detail then
@@ -817,19 +1131,40 @@ function Actions.addItem(text: string, fields: { [string]: any }?)
 		pending = true,
 	}
 	local copy = cloneDetail(detail)
+	local payload: { [string]: any } = { text = trimmed }
+	for key, value in fields or {} do
+		payload[key] = value
+	end
+	if Offline.enabled() then
+		payload.requestKey = Offline.newRequestKey()
+	end
+	if Offline.enabled() and Offline.isDown() then
+		if Offline.full() then
+			queueFullToast()
+			return
+		end
+		optimistic.pending = nil
+		optimistic.waiting = true
+		Offline.recordAdd(listId, tempId, optimistic :: any, payload)
+		table.insert(copy.items, optimistic)
+		Store.set({ detail = counted(copy) })
+		changed()
+		return tempId
+	end
 	table.insert(copy.items, optimistic)
 	Store.set({ detail = counted(copy) })
 	changed()
 	task.spawn(function()
-		local payload: { [string]: any } = { text = trimmed }
-		for key, value in fields or {} do
-			payload[key] = value
-		end
 		local result = Client.addItem(listId, payload)
 		if result.ok then
 			patchItem(listId, tempId, function()
 				return result.data.item
 			end)
+			changed()
+		elseif Offline.enabled() and Offline.unreachable(result) and not Offline.full() then
+			local item = currentItem(listId, tempId)
+			Offline.recordAdd(listId, tempId, (item or optimistic) :: any, payload)
+			markWaiting(listId, tempId)
 			changed()
 		else
 			patchItem(listId, tempId, function()
@@ -842,9 +1177,12 @@ function Actions.addItem(text: string, fields: { [string]: any }?)
 	return tempId
 end
 
+local doneBefore: { [string]: boolean } = {}
+local doneSerial: { [string]: number } = {}
+
 function Actions.toggleDone(itemId: string)
 	local listId, detail = currentDetail()
-	if not listId or not detail or string.sub(itemId, 1, 5) == "temp:" then
+	if not listId or not detail or not canQueue(itemId) then
 		return
 	end
 	local index = findItemIndex(detail, itemId)
@@ -852,6 +1190,11 @@ function Actions.toggleDone(itemId: string)
 		return
 	end
 	local target = not detail.items[index].done
+	if doneBefore[itemId] == nil then
+		doneBefore[itemId] = not target
+	end
+	local serial = (doneSerial[itemId] or 0) + 1
+	doneSerial[itemId] = serial
 	pendingItems[itemId] = true
 	patchItem(listId, itemId, function(item)
 		item.done = target
@@ -859,8 +1202,49 @@ function Actions.toggleDone(itemId: string)
 		return item
 	end)
 	changed()
-	Debounce.run("done:" .. itemId, function()
+	task.delay(Config.interaction.debounceSeconds, function()
+		if doneSerial[itemId] ~= serial then
+			return
+		end
+		local before = doneBefore[itemId]
+		doneBefore[itemId] = nil
+		if Offline.queueFirst(itemId) then
+			if not queueChange(listId, itemId, { done = target, doneFrom = before }) then
+				pendingItems[itemId] = nil
+				patchItem(listId, itemId, function(item)
+					item.done = before
+					item.pending = nil
+					return item
+				end)
+				changed()
+				queueFullToast()
+			end
+			return
+		end
+		if before == target then
+			pendingItems[itemId] = nil
+			patchItem(listId, itemId, function(item)
+				item.pending = nil
+				return item
+			end)
+			changed()
+			return
+		end
 		local result = Client.updateItem(itemId, { done = target })
+		if doneSerial[itemId] ~= serial then
+			if not result.ok then
+				fail(result)
+			end
+			return
+		end
+		if
+			not result.ok
+			and Offline.enabled()
+			and Offline.unreachable(result)
+			and queueChange(listId, itemId, { done = target, doneFrom = before })
+		then
+			return
+		end
 		pendingItems[itemId] = nil
 		if result.ok then
 			patchItem(listId, itemId, function()
@@ -868,19 +1252,22 @@ function Actions.toggleDone(itemId: string)
 			end)
 		else
 			patchItem(listId, itemId, function(item)
-				item.done = not target
+				item.done = before
 				item.pending = nil
 				return item
 			end)
 			fail(result)
 		end
 		changed()
-	end, 0)
+	end)
 end
+
+local assignBefore: { [string]: { number } } = {}
+local assignSerial: { [string]: number } = {}
 
 function Actions.updateItem(itemId: string, fields: { [string]: any }, message: string?)
 	local listId, detail = currentDetail()
-	if not listId or not detail or string.sub(itemId, 1, 5) == "temp:" then
+	if not listId or not detail or not canQueue(itemId) then
 		return
 	end
 	local index = findItemIndex(detail, itemId)
@@ -888,6 +1275,10 @@ function Actions.updateItem(itemId: string, fields: { [string]: any }, message: 
 		return
 	end
 	local before = table.clone(detail.items[index])
+	if fields.assigneeIds then
+		assignSerial[itemId] = (assignSerial[itemId] or 0) + 1
+		assignBefore[itemId] = nil
+	end
 	local payload = table.clone(fields)
 	if payload.text ~= nil or payload.notes ~= nil then
 		payload.version = before.version
@@ -904,8 +1295,28 @@ function Actions.updateItem(itemId: string, fields: { [string]: any }, message: 
 		return item
 	end)
 	changed()
+	local change: Offline.Change = { fields = table.clone(fields), version = before.version }
+	if Offline.queueFirst(itemId) then
+		if not queueChange(listId, itemId, change) then
+			pendingItems[itemId] = nil
+			patchItem(listId, itemId, function()
+				return before
+			end)
+			changed()
+			queueFullToast()
+		end
+		return
+	end
 	task.spawn(function()
 		local result = Client.updateItem(itemId, payload)
+		if
+			not result.ok
+			and Offline.enabled()
+			and Offline.unreachable(result)
+			and queueChange(listId, itemId, change)
+		then
+			return
+		end
 		pendingItems[itemId] = nil
 		if result.ok then
 			patchItem(listId, itemId, function()
@@ -930,27 +1341,92 @@ function Actions.updateItem(itemId: string, fields: { [string]: any }, message: 
 end
 
 function Actions.toggleAssignee(itemId: string, userId: number)
-	local _, detail = currentDetail()
-	if not detail then
+	local listId, detail = currentDetail()
+	if not listId or not detail or not canQueue(itemId) then
 		return
 	end
 	local index = findItemIndex(detail, itemId)
 	if not index then
 		return
 	end
-	local next = table.clone(Actions.assigneesOf(detail.items[index]))
-	local at = table.find(next, userId)
+	local current = Actions.assigneesOf(detail.items[index])
+	local nextIds = table.clone(current)
+	local at = table.find(nextIds, userId)
 	if at then
-		table.remove(next, at)
+		table.remove(nextIds, at)
 	else
 		local max = Store.limit("assigneesPerItem", 10)
-		if #next >= max then
+		if #nextIds >= max then
 			Actions.toast("warning", string.format("A task can have up to %d people.", max))
 			return
 		end
-		table.insert(next, userId)
+		table.insert(nextIds, userId)
 	end
-	Actions.updateItem(itemId, { assigneeIds = next })
+	if not assignBefore[itemId] then
+		assignBefore[itemId] = table.clone(current)
+	end
+	local serial = (assignSerial[itemId] or 0) + 1
+	assignSerial[itemId] = serial
+	pendingItems[itemId] = true
+	patchItem(listId, itemId, function(item)
+		item.assigneeIds = nextIds
+		item.assigneeId = nextIds[1]
+		item.pending = true
+		return item
+	end)
+	changed()
+	task.delay(Config.interaction.debounceSeconds, function()
+		if assignSerial[itemId] ~= serial then
+			return
+		end
+		local before = assignBefore[itemId] or {}
+		assignBefore[itemId] = nil
+		local change: Offline.Change = { fields = { assigneeIds = nextIds } }
+		if Offline.queueFirst(itemId) then
+			if not queueChange(listId, itemId, change) then
+				pendingItems[itemId] = nil
+				patchItem(listId, itemId, function(item)
+					item.assigneeIds = before
+					item.assigneeId = before[1]
+					item.pending = nil
+					return item
+				end)
+				changed()
+				queueFullToast()
+			end
+			return
+		end
+		local result = Client.updateItem(itemId, { assigneeIds = nextIds })
+		if assignSerial[itemId] ~= serial then
+			if not result.ok then
+				fail(result)
+			end
+			return
+		end
+		if
+			not result.ok
+			and Offline.enabled()
+			and Offline.unreachable(result)
+			and queueChange(listId, itemId, change)
+		then
+			return
+		end
+		pendingItems[itemId] = nil
+		if result.ok then
+			patchItem(listId, itemId, function()
+				return result.data.item
+			end)
+		else
+			patchItem(listId, itemId, function(item)
+				item.assigneeIds = before
+				item.assigneeId = before[1]
+				item.pending = nil
+				return item
+			end)
+			fail(result)
+		end
+		changed()
+	end)
 end
 
 function Actions.splitItem(itemId: string, parts: { string })
@@ -996,6 +1472,25 @@ function Actions.deleteItem(itemId: string)
 		return
 	end
 	local removed = detail.items[index]
+	if Offline.has(itemId) and string.sub(itemId, 1, 5) == "temp:" then
+		Offline.forget(itemId)
+		patchItem(listId, itemId, function()
+			return nil
+		end)
+		if Store.get().drawerItemId == itemId then
+			Store.clear("drawerItemId")
+		end
+		changed()
+		Actions.toast("info", "Task removed. It never reached the server, so it isn't in the trash.")
+		return
+	end
+	if string.sub(itemId, 1, 5) == "temp:" then
+		return
+	end
+	if Offline.enabled() and Offline.isDown() then
+		Actions.toast("warning", "Deleting needs a connection. Try again when you're back online.")
+		return
+	end
 	deletedItems[itemId] = true
 	patchItem(listId, itemId, function()
 		return nil
@@ -1007,6 +1502,7 @@ function Actions.deleteItem(itemId: string)
 	task.spawn(function()
 		local result = Client.deleteItem(itemId)
 		if result.ok then
+			Offline.forget(itemId)
 			Actions.toast("info", "Task moved to the trash.", {
 				label = "Undo",
 				run = function()
@@ -1082,8 +1578,29 @@ function Actions.moveItem(itemId: string, aboveId: string?, belowId: string?, se
 	sortItems(copy.items)
 	Store.set({ detail = counted(copy) })
 	changed()
+	local change: Offline.Change = { move = { aboveId = aboveId, belowId = belowId, section = section } }
+	if Offline.queueFirst(itemId) then
+		if not queueChange(listId, itemId, change) then
+			pendingItems[itemId] = nil
+			queueFullToast()
+			Actions.loadDetail(listId, true)
+		end
+		return
+	end
+	if string.sub(itemId, 1, 5) == "temp:" then
+		pendingItems[itemId] = nil
+		return
+	end
 	task.spawn(function()
 		local result = Client.moveItem(itemId, aboveId, belowId, section)
+		if
+			not result.ok
+			and Offline.enabled()
+			and Offline.unreachable(result)
+			and queueChange(listId, itemId, change)
+		then
+			return
+		end
 		pendingItems[itemId] = nil
 		if result.ok then
 			patchItem(listId, itemId, function()
@@ -1171,12 +1688,56 @@ function Actions.updateList(listId: string, patch: { [string]: any }, message: s
 	end)
 end
 
+local autoBefore: { [string]: { number } } = {}
+local autoSerial: { [string]: number } = {}
+
+local function setLocalAutoAssignees(listId: string, ids: { number })
+	local detail = Store.get().detail
+	if not detail or detail.list.id ~= listId then
+		return
+	end
+	local copy = cloneDetail(detail)
+	copy.list = table.clone(copy.list)
+	copy.list.autoAssignees = ids
+	Store.set({ detail = copy })
+	changed()
+end
+
 function Actions.setAutoAssignees(listId: string, ids: { number })
-	Actions.updateList(
-		listId,
-		{ autoAssignees = ids },
-		if #ids == 0 then "New tasks are not auto assigned anymore." else "New tasks get auto assigned."
-	)
+	local detail = Store.get().detail
+	if not autoBefore[listId] then
+		autoBefore[listId] = table.clone(detail and detail.list.id == listId and detail.list.autoAssignees or {})
+	end
+	setLocalAutoAssignees(listId, ids)
+	local serial = (autoSerial[listId] or 0) + 1
+	autoSerial[listId] = serial
+	task.delay(Config.interaction.debounceSeconds, function()
+		if autoSerial[listId] ~= serial then
+			return
+		end
+		local before = autoBefore[listId]
+		autoBefore[listId] = nil
+		local result = Client.updateList(listId, { autoAssignees = ids })
+		if autoSerial[listId] ~= serial then
+			if not result.ok then
+				fail(result)
+			end
+			return
+		end
+		if result.ok then
+			if Store.get().listId == listId then
+				applyDetail(result.data)
+			end
+			Actions.refreshHome(true)
+			Actions.toast(
+				"success",
+				if #ids == 0 then "New tasks are not auto assigned anymore." else "New tasks get auto assigned."
+			)
+		else
+			setLocalAutoAssignees(listId, before)
+			fail(result)
+		end
+	end)
 end
 
 function Actions.renameList(listId: string, title: string)
@@ -1962,6 +2523,11 @@ end
 
 function Actions.shutdown()
 	alive = false
+	flushPreferences()
+	if stopOffline then
+		stopOffline()
+		stopOffline = nil
+	end
 	loginAttempt += 1
 	local listId = Store.get().listId
 	if listId and Client.hasSession() then
