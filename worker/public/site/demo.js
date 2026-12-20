@@ -335,7 +335,7 @@
     body.querySelector('.pd-scrim')?.remove();
     if (sidebar) body.append(el('button', { type: 'button', class: 'pd-scrim', 'aria-label': 'Close lists', onclick: () => { sidebar = false; render(); head.querySelector('.pd-sidebar-toggle').focus(); } }));
     status.replaceChildren(el('span', { text: state.offline ? '◌ Offline preview · Changes stay in this tab' : 'Browser demo · Nothing saves' }), el('div', {}, [button('Undo', undo, '', { disabled: !history.length }), button('Activity', () => go('activity'))]));
-    for (const node of app.querySelectorAll('[data-scroll]')) { const pos = scrolls.get(node.dataset.scroll); if (pos) { node.scrollTop = pos[0]; node.scrollLeft = pos[1]; } }
+    for (const node of app.querySelectorAll('[data-scroll]')) { const pos = scrolls.get(node.dataset.scroll); if (pos) { if (pos[0]) node.scrollTop = pos[0]; if (pos[1]) node.scrollLeft = pos[1]; } }
     if (focusKey) [...app.querySelectorAll('[data-focus]')].find((node) => node.dataset.focus === focusKey)?.focus({ preventScroll: true });
     for (const node of document.querySelectorAll('.demo-launchers [data-demo-start]')) node.setAttribute('aria-pressed', String(node.dataset.demoStart === 'board' ? state.page === 'list' && state.board : node.dataset.demoStart === 'list' ? state.page === 'list' && !state.board : node.dataset.demoStart === 'ai' ? state.page === 'ai' : state.page === 'todo'));
   };

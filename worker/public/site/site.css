@@ -549,3 +549,11 @@ pre.code .t { color: var(--blue); font-style: normal; font-weight: 700; }
 .updates .release::before { display: none; }
 .updates .rel-tag { background: none; color: var(--sub); text-transform: none; letter-spacing: normal; }
 .updates .now-box span { text-transform: none; letter-spacing: normal; }
+
+@media (max-width: 900px), (pointer: coarse) {
+  .grid, .live, .track-imgs, .flag, .chat-typing i { animation: none; }
+  .lit, .runner { display: none; }
+  .shot, .code-card { will-change: auto; }
+  .strip { overflow-x: auto; }
+}
+@media (prefers-reduced-motion: reduce) { .lit, .runner { display: none; } }

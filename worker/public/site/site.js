@@ -1,6 +1,7 @@
 (() => {
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const finePointer = window.matchMedia("(pointer: fine)").matches;
+  const animated = !reduced && finePointer && window.matchMedia("(min-width: 901px)").matches;
   const NS = "http://www.w3.org/2000/svg";
 
   const main = document.querySelector("main");
@@ -72,6 +73,19 @@
     });
     road.setAttribute("d", d);
     lit.setAttribute("d", d);
+    if (!animated) {
+      padHolder.replaceChildren();
+      for (const anchor of anchors) {
+        const el = document.createElementNS(NS, "rect");
+        el.setAttribute("x", String(anchor.x - 8));
+        el.setAttribute("y", String(anchor.y - 8));
+        el.setAttribute("width", "16");
+        el.setAttribute("height", "16");
+        if (anchor.end) el.classList.add("end");
+        padHolder.append(el);
+      }
+      return;
+    }
     total = road.getTotalLength();
     lit.style.strokeDasharray = `${total} ${total}`;
     samples = [];
@@ -92,6 +106,7 @@
   };
 
   const place = () => {
+    if (!animated) return;
     lit.style.strokeDashoffset = String(total - shown);
     const p = road.getPointAtLength(shown);
     const q = road.getPointAtLength(Math.min(total, shown + 2));
@@ -101,6 +116,7 @@
   };
 
   const frame = () => {
+    if (!animated) return;
     const atBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4;
     const target = atBottom ? total : lengthAtY(window.scrollY - mainTop + window.innerHeight * 0.62);
     const step = reduced ? target - shown : (target - shown) * 0.075;
@@ -123,7 +139,7 @@
     requestAnimationFrame(frame);
   };
 
-  if (finePointer) {
+  if (animated) {
     window.addEventListener("pointermove", (event) => {
       mouseX = event.clientX / window.innerWidth - 0.5;
       mouseY = event.clientY / window.innerHeight - 0.5;
@@ -140,9 +156,9 @@
   window.addEventListener("resize", rebuild);
   if (document.fonts) document.fonts.ready.then(rebuild);
   build();
-  shown = lengthAtY(window.scrollY - mainTop + window.innerHeight * 0.62);
+  shown = animated ? lengthAtY(window.scrollY - mainTop + window.innerHeight * 0.62) : 0;
   place();
-  requestAnimationFrame(frame);
+  if (animated) requestAnimationFrame(frame);
 
   const observer = new IntersectionObserver(
     (entries) => {
@@ -178,7 +194,11 @@
       paint();
     };
     paint();
-    if (!reduced) setInterval(advance, 2600);
+    if (animated) {
+      let visible = false;
+      new IntersectionObserver((entries) => { visible = entries.some((entry) => entry.isIntersecting); }).observe(live);
+      setInterval(() => { if (visible && !document.hidden) advance(); }, 2600);
+    }
     else {
       rows.slice(0, 3).forEach((row) => row.classList.add("done"));
       paint();
@@ -229,7 +249,7 @@
       channelLabel.textContent = `# ${channel}`;
     };
 
-    if (reduced) {
+    if (!animated) {
       for (const line of lines.slice(0, 4)) feed.append(message(line));
       focus(lines[3][0]);
     } else {
@@ -270,7 +290,7 @@
 
   const track = document.querySelector(".track-imgs");
   if (track) {
-    track.append(...[...track.children].map((img) => img.cloneNode(true)));
+    if (animated) track.append(...[...track.children].map((img) => img.cloneNode(true)));
     new IntersectionObserver((entries, watcher) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
       for (const img of track.querySelectorAll("img")) img.loading = "eager";

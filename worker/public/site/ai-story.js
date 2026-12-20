@@ -27,7 +27,7 @@
     show(current.dataset.aiStep);
   };
   const schedule = () => {
-    if (scheduled) return;
+    if (scheduled || !automatic.matches) return;
     scheduled = true;
     requestAnimationFrame(update);
   };
