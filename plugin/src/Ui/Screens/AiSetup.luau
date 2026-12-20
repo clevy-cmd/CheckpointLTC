@@ -243,7 +243,7 @@ function AiSetup.open(personal: boolean)
 		)
 		note("2. Return to your AI app and finish connecting. Ask it to read your test list.")
 		note("3. For Studio actions, pair this connection from AI connections after closing this frame.")
-		note("4. Keep approval prompts enabled. Review sensitive actions here before allowing them.")
+		note("4. Keep your AI app's confirmation prompts enabled. Action confirmation stays in chat.")
 		stack:lock()
 	end
 	function review()
@@ -281,7 +281,7 @@ function AiSetup.open(personal: boolean)
 			"body",
 			"text"
 		)
-		note("No automatic expiry. Sensitive actions still need your approval. The AI receives the content it reads.")
+		note("No automatic expiry. Enabled permissions authorize their actions. The AI receives the content it reads.")
 		button("Allow connection", function()
 			local grant = {
 				label = string.sub(label, 1, 40),

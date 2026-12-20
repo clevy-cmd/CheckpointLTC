@@ -39,8 +39,8 @@ const groups: [McpScope[], string[]][] = [
   [["read"], [
     "getMeta", "getAccount", "getPreferences", "lookupUsers", "listLists", "getList", "getListChanges", "refresh", "listTemplates",
     "markListSeen", "getMyTasks", "search", "listSections", "listComments", "getPeople", "getNotifications", "getActivity", "getTrash",
-    "listGameKeys", "getReports", "getConnection", "getMcpLimits", "getMcpActivity", "signOut", "requestActionApproval",
-    "getActionApproval", "getStudioCommand", "cancelStudioCommand",
+    "listGameKeys", "getReports", "getConnection", "getMcpLimits", "getMcpActivity", "signOut",
+    "getStudioCommand", "cancelStudioCommand",
   ]],
   [["tasks"], ["createTask", "updateTask", "setTaskDone", "moveTask", "splitTask", "setTaskSection", "setPresence", "clearPresence"]],
   [["tasks", "lists"], ["undo"]],

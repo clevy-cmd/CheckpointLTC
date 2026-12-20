@@ -50,7 +50,7 @@
     current: 1, page: 'list', board: false, filter: '', hideDone: false, sort: 'manual', open: null, folds: [],
     trash: [], activity: ['You opened the browser demo.'], compact: false, offline: false,
     people: [{ name: 'You', role: 'Owner' }, { name: 'Maya', role: 'Admin' }, { name: 'Kai', role: 'Editor' }],
-    ai: { connected: true, paused: false, read: true, write: true, studio: false, scope: '1', pending: false, added: false, reply: '' }, todoImported: [], notificationRead: false,
+    ai: { connected: true, paused: false, read: true, write: true, studio: false, trash: false, scope: '1', added: false, reply: '' }, todoImported: [], notificationRead: false,
   });
   let state = seed();
   let history = [];
@@ -162,7 +162,7 @@
     const nav = (text, page, extra = '') => button(text, () => go(page), `pd-nav${state.page === page ? ' pd-on' : ''}`, { 'aria-current': state.page === page ? 'page' : null });
     side.replaceChildren(button('New list', newList, 'pd-primary'), el('p', { class: 'pd-group', text: 'Workspace' }), nav('My tasks', 'my'), button('Search', command, 'pd-nav'), nav(`Trash${state.trash.length ? ` · ${state.trash.length}` : ''}`, 'trash'), el('p', { class: 'pd-group', text: 'My lists' }),
       ...state.lists.map((l) => el('button', { type: 'button', class: `pd-nav pd-list-link${l.id === state.current && state.page === 'list' ? ' pd-on' : ''}`, onclick: () => { state.current = l.id; state.filter = ''; go('list'); } }, [el('span', { text: l.title }), el('small', { text: `${l.tasks.filter((t) => t.done).length}/${l.tasks.length}` })])),
-      el('div', { class: 'pd-sidebar-bottom' }, [button('AI connections', () => go('ai'), `pd-nav${state.page === 'ai' ? ' pd-on' : ''}`), button('Scan TODOs', () => go('todo'), 'pd-nav'), el('a', { class: 'pd-guide-link', href: '/guide', text: 'Read the guide ↗' }), el('span', { text: 'v1.2.2 · Browser demo' })]),
+      el('div', { class: 'pd-sidebar-bottom' }, [button('AI connections', () => go('ai'), `pd-nav${state.page === 'ai' ? ' pd-on' : ''}`), button('Scan TODOs', () => go('todo'), 'pd-nav'), el('a', { class: 'pd-guide-link', href: '/guide', text: 'Read the guide ↗' }), el('span', { text: 'v1.2.3 · Browser demo' })]),
     );
     side.inert = window.matchMedia('(max-width: 900px)').matches && !sidebar;
   };
@@ -255,38 +255,38 @@
   const aiReady = (permission) => {
     if (!state.ai.connected) { notify('Add the example connection first.'); return false; }
     if (state.ai.paused) { notify('Resume the connection before trying a request.'); return false; }
-    if (!state.ai[permission]) { notify(`Enable ${permission === 'write' ? 'Create and edit tasks' : 'Read Studio context'} first.`); return false; }
+    if (!state.ai[permission]) { notify(`Enable ${({ write: 'Create and edit tasks', trash: 'Move to trash and restore', studio: 'Read Studio context' })[permission]} first.`); return false; }
     return true;
   };
   const aiExample = (kind) => {
-    if (!aiReady(kind === 'studio' ? 'studio' : 'write')) return;
+    if (!aiReady(kind === 'studio' ? 'studio' : kind === 'delete' ? 'trash' : 'write')) return;
     if (kind === 'plan' && state.ai.scope !== 'all' && state.ai.scope !== String(list().id)) return notify('This list is outside the connection’s access. Change its List access first.');
     if (kind === 'plan') {
       if (state.ai.added) return notify('The example tasks are already added. Reset the demo to try again.');
       change('The example AI connection added three launch tasks.', () => { list().tasks.push(task('Test the checkpoint after respawning', { section: list().sections[0], label: 'Scripting', priority: 2 }), task('Check touch controls on a phone', { section: list().sections[0], label: 'Bug', priority: 3 }), task('Review the lobby lighting', { section: 'Polish', label: 'VFX', assignees: ['Maya'] })); if (!list().sections.includes('Polish')) list().sections.push('Polish'); state.ai.added = true; state.ai.reply = `Added 3 example tasks to ${list().title}. Open the list to edit them.`; });
     } else if (kind === 'delete') {
       if (!state.lists.some((l) => l.id === 3)) return notify('The old playtest list is already gone.');
-      change('The example AI requested approval to delete Old playtest.', () => { state.ai.pending = true; state.ai.reply = 'Waiting for you. Nothing has been deleted.'; });
+      change('The example AI moved Old playtest to Trash.', () => { const target = state.lists.find((l) => l.id === 3); state.trash.push({ kind: 'list', item: structuredClone(target) }); state.lists = state.lists.filter((l) => l.id !== 3); if (state.current === 3) state.current = state.lists[0].id; state.ai.reply = 'Old playtest is now in Trash. You can restore it from Trash.'; });
     } else { state.ai.reply = 'Example context: Workspace.CarModel, the car shown in the website preview. In Studio this comes from the tools and selection you allow.'; render(); }
   };
   const renderAi = () => {
     const a = state.ai;
     const content = el('div', { class: 'pd-scroll', 'data-scroll': 'ai' });
     content.append(el('p', { class: 'pd-note', text: 'This is a simulation. These buttons only change the example data in this tab. No AI app is connected and no request is sent.' }));
-    content.append(el('div', { class: 'pd-connection-heading' }, [el('div', {}, [el('h4', { text: 'Claude · Example connection' }), el('p', { class: 'pd-muted', text: a.connected ? a.paused ? 'Paused' : 'Active' : 'Revoked' })]), button(a.connected ? a.paused ? 'Resume' : 'Pause' : 'Add example connection', () => change('You changed the example AI connection.', () => { if (!a.connected) { a.connected = true; a.paused = false; } else a.paused = !a.paused; a.pending = false; }), a.connected ? '' : 'pd-primary')]));
+    content.append(el('div', { class: 'pd-connection-heading' }, [el('div', {}, [el('h4', { text: 'Claude · Example connection' }), el('p', { class: 'pd-muted', text: a.connected ? a.paused ? 'Paused' : 'Active' : 'Revoked' })]), button(a.connected ? a.paused ? 'Resume' : 'Pause' : 'Add example connection', () => change('You changed the example AI connection.', () => { if (!a.connected) { a.connected = true; a.paused = false; } else a.paused = !a.paused; }), a.connected ? '' : 'pd-primary')]));
     if (a.connected) {
-      content.append(field('List access', select('AI list access', [...state.lists.map((l) => [String(l.id), `Only ${l.title}`]), ['all', 'All example lists']], a.scope, (v) => change('You changed example AI list access.', () => { a.scope = v; a.pending = false; }))),
+      content.append(field('List access', select('AI list access', [...state.lists.map((l) => [String(l.id), `Only ${l.title}`]), ['all', 'All example lists']], a.scope, (v) => change('You changed example AI list access.', () => { a.scope = v; }))),
         toggle('Read lists and tasks', a.read, (v) => change('You changed the read permission.', () => { a.read = v; })),
-        toggle('Create and edit tasks', a.write, (v) => change('You changed the write permission.', () => { a.write = v; a.pending = false; })),
+        toggle('Create and edit tasks', a.write, (v) => change('You changed the write permission.', () => { a.write = v; })),
+        toggle('Move to trash and restore', a.trash, (v) => change('You changed the trash permission.', () => { a.trash = v; })),
         toggle('Read Studio context', a.studio, (v) => change('You changed the Studio permission.', () => { a.studio = v; }), 'Off until you choose to allow it.'),
         el('h4', { class: 'pd-subheading', text: 'Try an example request' }),
         button(a.added ? '✓ Example launch tasks added' : 'Add three launch tasks', () => aiExample('plan')),
         button('Read the example Studio selection', () => aiExample('studio')),
-        button('Request to delete Old playtest', () => { if (a.scope !== 'all') return notify('Old playtest is outside this connection’s list access. Choose All example lists to try this approval.'); aiExample('delete'); }),
+        button('Move Old playtest to trash', () => { if (a.scope !== 'all') return notify('Old playtest is outside this connection’s list access. Choose All example lists to try this request.'); aiExample('delete'); }),
       );
-      if (a.pending) content.append(el('div', { class: 'pd-approval' }, [el('h4', { text: 'Waiting for you' }), el('p', { text: 'Delete Old playtest and its example task?' }), el('div', { class: 'pd-chip-row' }, [button('Review and approve', () => openDialog('Approve this request?', [el('p', { text: 'The example connection will move Old playtest and its task to trash. You can restore them from Trash.' }), button('Approve', () => { dialog.close(); if (!state.ai.connected || state.ai.paused || !state.ai.write || state.ai.scope !== 'all') return notify('Access changed. Try the request again.'); const target = state.lists.find((l) => l.id === 3); if (!target) return; change('You approved the example AI list deletion.', () => { state.trash.push({ kind: 'list', item: structuredClone(target) }); state.lists = state.lists.filter((l) => l.id !== 3); if (state.current === 3) state.current = state.lists[0].id; a.pending = false; a.reply = 'Approved. Old playtest is now in Trash.'; }); }, 'pd-primary'), button('Cancel', () => dialog.close())]), 'pd-primary'), button('Deny', () => change('You denied the example AI request.', () => { a.pending = false; a.reply = 'Denied. The list stays where it is.'; }))])]));
       if (a.reply) content.append(el('p', { class: 'pd-ai-reply', role: 'status', text: a.reply }));
-      content.append(button('Open the task list', () => go('list'), 'pd-primary'), button('Revoke example connection', () => change('You revoked the example AI connection.', () => { a.connected = false; a.pending = false; a.reply = ''; }), 'pd-danger'));
+      content.append(button('Open the task list', () => go('list'), 'pd-primary'), button('Revoke example connection', () => change('You revoked the example AI connection.', () => { a.connected = false; a.reply = ''; }), 'pd-danger'));
     }
     content.append(el('a', { class: 'pd-help-link', href: '/ai-video', text: 'Connect your real AI app · Watch the setup video ↗' }));
     panel.replaceChildren(title('AI connections', 'Choose what each connection can access.'), content);

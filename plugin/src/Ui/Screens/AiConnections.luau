@@ -15,11 +15,6 @@ local Time = require(script.Parent.Parent.Parent.Core.Time)
 
 local AiConnections = {}
 
-local function words(name: string): string
-	local spaced = string.lower((string.gsub(name, "(%u)", " %1")))
-	return string.upper(string.sub(spaced, 1, 1)) .. string.sub(spaced, 2)
-end
-
 local function review(title: string, text: string, confirm: string, run: () -> ())
 	Overlay.prompt({
 		title = title,
@@ -137,30 +132,6 @@ function AiConnections.build(add: (GuiObject, any) -> (), maid: any)
 			table.insert(active, connection)
 		end
 	end
-	if data and #data.approvals > 0 then
-		heading("Waiting for you")
-		note("Your AI asked to do something that needs your OK. Check the details, then approve or deny.")
-		for _, approval in data.approvals do
-			step(approval.label .. ": " .. words(approval.tool))
-			if approval.status == "pending" then
-				button("Approve", function()
-					review(
-						"Approve this?",
-						approval.label .. "\n" .. words(approval.tool) .. "\n\n" .. approval.arguments,
-						"Approve",
-						function()
-							AiBridge.request("POST", "/approvals/" .. approval.approvalId, { approved = true })
-						end
-					)
-				end, "primary")
-				button("Deny", function()
-					AiBridge.request("POST", "/approvals/" .. approval.approvalId, { approved = false })
-				end)
-			else
-				note("Approved. The AI can run it now.")
-			end
-		end
-	end
 	for _, delivery in if data then data.deliveries else {} do
 		button("Reveal new game key once", function()
 			AiBridge.request("POST", "/secrets/" .. delivery.secretRef, {}, function(result)
@@ -171,7 +142,7 @@ function AiConnections.build(add: (GuiObject, any) -> (), maid: any)
 	button("Watch AI connection video", function()
 		AiConnections.showText("Copy this link into your browser", Config.aiVideoUrl)
 	end, "ghost")
-	note("Copy the link and open it in your browser. Video coming soon.")
+	note("Copy the link and open it in your browser for the AI setup walkthrough.")
 	heading("Your connections")
 	if not data then
 		note("Loading your AI connections.")

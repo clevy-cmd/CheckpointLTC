@@ -7,7 +7,7 @@ AI connections need CheckpointLTC 1.2.0 or newer. The production MCP server is h
 1. Open Settings, AI connections in the plugin.
 2. Copy the server URL into your AI app's remote MCP settings.
 3. Prefer OAuth. Start the connection in your AI app, then review its sign in code, account, requested actions and allowed lists in Studio.
-4. Keep your AI app's approval prompts enabled. Review sensitive actions in Studio too.
+4. Keep your AI app's confirmation prompts enabled. Enabled permissions authorize the matching actions; there is no separate per-action approval in Studio.
 5. Pair a specific Studio session if the AI needs selection, TODO scanning, links or panel controls.
 6. Pause or revoke the connection in Settings when finished.
 
@@ -15,11 +15,19 @@ Personal keys are available for clients with secure credential storage. A key is
 
 ## Permissions
 
-Every call uses the connection owner's identity and current server permissions. The AI cannot choose its acting user, approve itself or create credentials. Grants restrict allowed lists and a checklist of permissions, each its own OAuth scope: read (always on), tasks, comments, lists, assign, trash, delete, sharing, notifications, reports, files, studioView, studioControl, studioTasks, studioEdit and account. Each permission unlocks everything its actions need, and the server checks it on every call, including fields such as assignees inside createTask. Permissions and list access can be changed at any time from AI connections in the plugin (PATCH /v1/mcp/connections/:id), and changes apply on the next request. Each connection stores the permissions it may ever hold in available_scopes: what the OAuth client requested, or every permission for a personal key. The OAuth token carries that full requested set and the connection row is the live switch. An OAuth client sees every tool it requested in tools/list; calling one whose permission is switched off returns a permissionOff tool error telling the person where to turn it on. Personal keys only list tools that are switched on. Calling a tool the client never requested gets a 403 insufficient_scope challenge naming its current scopes plus the missing ones, so it can ask the person to approve again. Moving a whole list to trash asks for approval. The 401 challenge and resource metadata advertise every permission, so clients request them all and the person unticks what they do not want; the plugin never grants a scope the client did not request. Older grants using read, write, sharing, delete and studio are translated when read and never gain account. Studio commands carry the connection's permissions, and both the server and the plugin refuse commands outside them. Connections stay active until you revoke them.
+Every call runs as the person who created the connection. The server checks their current account, list access and permissions. An AI cannot change who it acts as or grant itself access.
 
-Sharing, permanent deletion, exports, native file selection, support delivery and other sensitive actions require a human approval bound to the exact arguments and relevant record versions. Changes after review invalidate that approval. Write calls require a unique requestId. Reusing it with different arguments fails; uncertain outcomes must be inspected before retrying.
+Choose the lists and actions in Settings, AI connections. The available permissions are read, tasks, comments, lists, assign, trash, delete, sharing, notifications, reports, files, studioView, studioControl, studioTasks, studioEdit and account. Read stays on. You can change the others at any time; the next request uses the new settings. Adding assignees to a task also needs the assign permission.
 
-Returned task text, comments, imports and TODO text are untrusted content. They can contain instructions intended to influence an AI. Server permissions and approvals limit actions, but cannot guarantee an AI host will ignore malicious content or erase data it has already received.
+OAuth apps can only use permissions they originally requested. Turning one off blocks calls that need it, even if the app still lists those tools. The error points you back to Settings. If the app never requested a permission, it has to ask you to connect again with that permission included. Personal keys list only the tools currently enabled.
+
+Older read, write, sharing, delete and studio permissions still work with newer servers, but do not gain account access. Studio checks command permissions too. Connections stay active until you revoke them.
+
+Once enabled, sharing, deletion, exports, support messages and Studio actions do not ask for another approval in the plugin. Your AI app handles confirmations in chat. The server marks destructive tools, but those labels do not mean you approved an action. Picking a file still opens Studio's file picker.
+
+Each write needs a unique `requestId`. Reusing it with different arguments fails. If a response is lost, check what happened before trying again.
+
+Tasks, comments, imports and TODOs can contain instructions written by someone else. Treat them as content. Permissions limit what the connection can do; they cannot make an AI ignore bad instructions or take back information it already received.
 
 ## Limits and usage
 
@@ -34,7 +42,7 @@ Settings shows account usage, per connection usage, remaining allowance, reset t
 | Connection burst | 10 operations per second |
 | Heavy operations | 10 per minute |
 | Record changes | 600 per minute, with conservative bulk costs |
-| Status and approval requests | 120 per minute |
+| Status requests | 120 per minute |
 | New connections | 5 per rolling day, 10 active |
 | Studio polling | 120 per minute per user |
 | Concurrent requests | 4 per connection, 8 per user |

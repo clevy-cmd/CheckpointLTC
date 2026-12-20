@@ -53,7 +53,7 @@ export async function manage(request: Request, env: Env): Promise<Response> {
     for (const row of rows.results) {
       connections.push({ ...publicConnection(row), usage: await coordinator(env, caller.userId).inspect(budgets(row.id)) });
     }
-    const approvals = (await env.DB.prepare("SELECT a.id AS approvalId, a.connection_id AS connectionId, c.label, a.tool, a.arguments, a.status, a.expires_at AS expiresAt FROM mcp_approvals a JOIN mcp_connections c ON c.id = a.connection_id WHERE a.user_id = ? AND a.status IN ('pending', 'approved') AND a.expires_at > ? ORDER BY a.created_at LIMIT 20").bind(caller.userId, Date.now()).all()).results;
+    const approvals: never[] = [];
     const deliveries = (await env.DB.prepare("SELECT id AS secretRef, connection_id AS connectionId, expires_at AS expiresAt FROM mcp_deliveries WHERE user_id = ? AND expires_at > ?").bind(caller.userId, Date.now()).all()).results;
     const runtimes = (await env.DB.prepare("SELECT id AS studioSessionId, label, place_id AS placeId, paused, last_seen_at AS lastSeenAt FROM mcp_runtimes WHERE user_id = ? AND last_seen_at > ?").bind(caller.userId, Date.now() - 60_000).all()).results;
     const account = await (await me(request, env, caller)).json() as { usage: unknown };
@@ -95,15 +95,6 @@ export async function manage(request: Request, env: Env): Promise<Response> {
       const updated = await env.DB.prepare("SELECT * FROM mcp_connections WHERE id = ?").bind(row.id).first<Connection>();
       return json({ paused: updated!.paused === 1, connection: publicConnection(updated!) });
     }
-  }
-  const approvalMatch = /^\/approvals\/([a-z0-9]{6,32})$/.exec(path);
-  if (request.method === "POST" && approvalMatch) {
-    const fields = await body(request, z.object({ approved: z.boolean() }).strict());
-    const result = await env.DB.prepare("UPDATE mcp_approvals SET status = ? WHERE id = ? AND user_id = ? AND status = 'pending' AND expires_at > ? AND connection_id IN (SELECT id FROM mcp_connections WHERE user_id = ? AND revoked_at IS NULL AND paused = 0 AND (expires_at = 0 OR expires_at > ?)) RETURNING connection_id, tool")
-      .bind(fields.approved ? "approved" : "denied", approvalMatch[1], caller.userId, Date.now(), caller.userId, Date.now()).first<{ connection_id: string; tool: string }>();
-    if (!result) throw new ApiError("not_found", "This approval is unavailable.");
-    await audit(env, caller, result.connection_id, result.tool, fields.approved ? "humanApproved" : "humanDenied");
-    return json({ approved: fields.approved });
   }
   const secretMatch = /^\/secrets\/([a-z0-9]{6,32})$/.exec(path);
   if (request.method === "POST" && secretMatch) {

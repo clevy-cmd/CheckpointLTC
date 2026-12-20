@@ -39,7 +39,7 @@ const studioShapes: Record<string, z.ZodRawShape> = {
 for (const [name, shape] of Object.entries(studioShapes)) {
   define(name, `Run ${name} in the explicitly paired Studio runtime. Requires the open plugin.${["linkSelection", "prepareTaskFromSelection"].includes(name) ? " Read getSelection first and supply its current selectionToken and path as selectionPath. Changed selections invalidate the action." : ""}`, { ...studioFields, ...shape }, {
     studio: true, write: !["getStudioState", "getSelection", "getTodoResults", "getDisplay"].includes(name),
-    sensitive: ["insertReportsModule", "importTodos", "pickFile", "submitTaskDraft", "linkSelection", "prepareTaskFromSelection"].includes(name),
+    destructive: ["insertReportsModule", "linkSelection", "prepareTaskFromSelection", "setTaskDraft", "clearTaskDraft", "signOutStudio"].includes(name),
   });
 }
 define("listStudioSessions", "List your paired live Studio runtimes.", {});
@@ -49,9 +49,6 @@ define("getConnection", "Read this connection's identity, permissions and expiry
 define("getMcpLimits", "Read all effective limits, current use, remaining allowance and reset times.", {});
 define("getMcpActivity", "Read recent action metadata for this connection without private content.", {});
 define("signOut", "Revoke this AI connection immediately.", {});
-define("requestActionApproval", "Request human approval for an exact tool invocation. This does not approve it.", { toolName: z.string().max(80), arguments: z.record(z.string(), z.unknown()) });
-define("getActionApproval", "Read the status of your own approval request.", { approvalId: id });
-
 export function coordinator(env: Env, userId: number) {
   if (!env.MCP_COORDINATOR) throw new ApiError("unavailable", "AI limits are not configured.");
   return env.MCP_COORDINATOR.getByName(String(userId));
@@ -61,42 +58,6 @@ function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, val]) => `${JSON.stringify(key)}:${canonical(val)}`).join(",")}}`;
   return JSON.stringify(value);
-}
-
-async function fingerprint(env: Env, caller: McpCaller, tool: Tool, args: Args) {
-  const state: unknown[] = [];
-  const listIds = new Set<string>([args.listId, ...(args.lists || [])].filter(Boolean));
-  if (args.itemId) {
-    const row = await env.DB.prepare("SELECT list_id, version FROM items WHERE id = ?").bind(args.itemId).first<{ list_id: string; version: number }>();
-    if (row) { listIds.add(row.list_id); state.push(row); }
-  }
-  for (const listId of listIds) {
-    state.push(await env.DB.prepare("SELECT revision, deleted_at FROM lists WHERE id = ?").bind(listId).first());
-  }
-  return hashKey(canonical({ tool: tool.name, args: payload(args), connection: caller.connection.scopes, lists: caller.connection.list_ids, state }));
-}
-
-async function requestApproval(env: Env, caller: McpCaller, tool: Tool, args: Args) {
-  const fp = await fingerprint(env, caller, tool, args);
-  const now = Date.now();
-  await env.DB.prepare("DELETE FROM mcp_approvals WHERE connection_id = ? AND (expires_at <= ? OR status IN ('used', 'denied'))").bind(caller.connection.id, now).run();
-  const existing = await env.DB.prepare("SELECT id, status, expires_at FROM mcp_approvals WHERE connection_id = ? AND fingerprint = ?")
-    .bind(caller.connection.id, fp).first<{ id: string; status: string; expires_at: number }>();
-  if (existing) return { approvalRequired: true, approvalId: existing.id, status: existing.status, expiresAt: existing.expires_at };
-  const approvalId = newId();
-  const result = await env.DB.prepare(
-    "INSERT INTO mcp_approvals SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ? WHERE NOT EXISTS (SELECT 1 FROM mcp_approvals WHERE connection_id = ? AND status = 'pending' AND expires_at > ?)",
-  ).bind(approvalId, caller.userId, caller.connection.id, tool.name, JSON.stringify(payload(args)), fp, now, now + 300_000, caller.connection.id, now).run();
-  if (!result.meta.changes) throw new ApiError("conflict", "Ask the user to approve or deny the pending request in the CheckpointLTC plugin, under AI connections, first.");
-  await audit(env, caller, caller.connection.id, tool.name, "approvalRequested");
-  return { approvalRequired: true, approvalId, status: "pending", expiresAt: now + 300_000, message: "Ask the user to approve this in the CheckpointLTC plugin, under AI connections. Then call it again with this approvalId." };
-}
-
-function sensitive(tool: Tool, args: Args) {
-  return tool.sensitive || ["updateTask", "setTaskAssignees", "updateList", "setAutoAssignees"].includes(tool.name)
-    && (args.assigneeIds !== undefined || args.autoAssignees !== undefined)
-    || tool.name === "updatePreferences" && args.uploadWarningAccepted === true
-    || (args.items?.length || 0) + (args.lists?.length || 0) + (args.notifications?.length || 0) > 20;
 }
 
 async function sanitize(env: Env, caller: McpCaller, tool: Tool, data: any, args: Args): Promise<unknown> {
@@ -161,8 +122,8 @@ export async function invoke(env: Env, caller: McpCaller, name: string, raw: unk
   if (tool.write && env.mcpWritesEnabled !== "true") throw new ApiError("forbidden", "AI writes are paused by the operator.");
   if (tool.write && !args.requestId) throw new ApiError("bad_request", "Supply a unique requestId to protect this action from duplicate retries.");
   await authorizeTargets(env, caller, tool, args);
-  if (["getConnection", "getMcpLimits", "getMcpActivity", "getActionApproval", "requestActionApproval", "listStudioSessions", "getStudioCommand", "cancelStudioCommand"].includes(name)) {
-    const control = await coordinator(env, caller.userId).take([{ key: "control", label: "AI status and approvals", limit: 120, windowMs: 60_000, amount: 1 }]);
+  if (["getConnection", "getMcpLimits", "getMcpActivity", "listStudioSessions", "getStudioCommand", "cancelStudioCommand"].includes(name)) {
+    const control = await coordinator(env, caller.userId).take([{ key: "control", label: "AI status", limit: 120, windowMs: 60_000, amount: 1 }]);
     if (!control.ok) throw new ApiError("rate_limited", "AI status request limit reached.", { retryAfterMs: control.blocked.retryAfterMs });
   }
   if (name === "getConnection") return publicConnection(caller.connection);
@@ -176,16 +137,6 @@ export async function invoke(env: Env, caller: McpCaller, name: string, raw: unk
     return { signedOut: true };
   }
   if (name === "getMcpActivity") return { events: (await env.DB.prepare("SELECT tool, result, created_at AS createdAt FROM mcp_audit WHERE user_id = ? AND connection_id = ? ORDER BY created_at DESC LIMIT 100").bind(caller.userId, caller.connection.id).all()).results };
-  if (name === "getActionApproval") return { approval: await env.DB.prepare("SELECT id AS approvalId, status, expires_at AS expiresAt FROM mcp_approvals WHERE id = ? AND user_id = ? AND connection_id = ?").bind(args.approvalId, caller.userId, caller.connection.id).first() };
-  if (name === "requestActionApproval") {
-    const target = tools.find((entry) => entry.name === args.toolName);
-    if (!target || !target.run && !target.studio) throw new ApiError("bad_request", "That action cannot request approval.");
-    const data = target.schema.safeParse(args.arguments);
-    if (!data.success) throw new ApiError("bad_request", "The action arguments are invalid.");
-    requirePermission(target.name, grantedScopes(caller), data.data);
-    await authorizeTargets(env, caller, target, data.data);
-    return requestApproval(env, caller, target, data.data);
-  }
   if (name === "listStudioSessions") return { sessions: (await env.DB.prepare("SELECT r.id AS studioSessionId, r.label, r.place_id AS placeId, r.version, r.last_seen_at AS lastSeenAt, r.paused FROM mcp_runtimes r JOIN mcp_pairings p ON r.id = p.runtime_id WHERE p.connection_id = ? AND r.user_id = ?").bind(caller.connection.id, caller.userId).all()).results };
   if (["getStudioCommand", "cancelStudioCommand"].includes(name)) {
     if (name === "cancelStudioCommand") await env.DB.prepare("UPDATE mcp_commands SET status = 'cancelled' WHERE id = ? AND user_id = ? AND connection_id = ? AND status = 'queued'").bind(args.commandId, caller.userId, caller.connection.id).run();
@@ -203,24 +154,18 @@ export async function invoke(env: Env, caller: McpCaller, name: string, raw: unk
       throw new ApiError("conflict", "This action is executing or its outcome is uncertain. Do not repeat it with a different requestId.");
     }
   }
-  const needsApproval = sensitive(tool, args);
-  if (needsApproval && !args.approvalId) return requestApproval(env, caller, tool, args);
   let records = tool.write ? Math.max(1, (args.items?.length || 0) + (args.lists?.length || 0) + (args.ids?.length || 0), args.parts?.length || 0) : 0;
   if (["duplicateList", "importList", "emptyTrash", "importTodos"].includes(name)) records = 500;
   const gate = await coordinator(env, caller.userId).take(budgets(caller.connection.id, tool.heavy, records), caller.connection.id);
   if (!gate.ok) throw new ApiError("rate_limited", `${gate.blocked.label} limit reached.`, { retryAfterMs: gate.blocked.retryAfterMs });
   try {
-    if (needsApproval) {
-      const fp = await fingerprint(env, caller, tool, args);
-      const approval = await env.DB.prepare("UPDATE mcp_approvals SET status = 'used' WHERE id = ? AND connection_id = ? AND user_id = ? AND fingerprint = ? AND status = 'approved' AND expires_at > ? RETURNING id")
-        .bind(args.approvalId, caller.connection.id, caller.userId, fp, Date.now()).first();
-      if (!approval) throw new ApiError("forbidden", "Approval is missing, expired, already used or the action changed.");
-    }
     if (tool.write) {
       const inserted = await env.DB.prepare("INSERT OR IGNORE INTO mcp_receipts VALUES (?, ?, ?, 'executing', NULL, ?)").bind(caller.connection.id, args.requestId, receiptFingerprint, Date.now()).run();
       if (!inserted.meta.changes) throw new ApiError("conflict", "This action is already executing.");
     }
-    await connectionCaller(env, caller.connection.id);
+    caller = await connectionCaller(env, caller.connection.id);
+    caller.connection.scopes = JSON.stringify((JSON.parse(caller.connection.scopes) as string[]).filter((scope) => tokenScopes.includes(scope)));
+    requirePermission(tool.name, grantedScopes(caller), args);
     await authorizeTargets(env, caller, tool, args);
     args.actingUserId = caller.userId;
     const result = tool.studio ? await queueStudio(env, caller, tool, args) : await sanitize(env, caller, tool, await tool.run!(args, env, caller), args);

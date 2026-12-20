@@ -36,7 +36,7 @@ export function accountBudgets(): Budget[] {
   return [
     { key: "keys", label: "New AI connections", limit: 5, windowMs: day, amount: 0 },
     { key: "polls", label: "Studio polling", limit: 120, windowMs: minute, amount: 0 },
-    { key: "control", label: "AI status and approvals", limit: 120, windowMs: minute, amount: 0 },
+    { key: "control", label: "AI status", limit: 120, windowMs: minute, amount: 0 },
   ];
 }
 

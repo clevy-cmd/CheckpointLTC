@@ -38,7 +38,7 @@ async function authorize(request: Request, env: Env) {
     const cookieName = `checkpointMcp${code}`;
     await env.DB.prepare("INSERT INTO mcp_authorizations VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)")
       .bind(code, await hashKey(secret), JSON.stringify(parsed), parsed.clientId.slice(0, 200), Date.now(), Date.now() + 600_000).run();
-    return html(`<h2>Connect your AI</h2><p class="ai-lead">Approve this connection in the Studio plugin.</p><ol class="ai-steps"><li>Open <b>CheckpointLTC</b> in Studio.</li><li>Go to <b>Settings &rarr; AI connections &rarr; Approve AI sign in</b>.</li><li>Enter this code and review the requested access.</li></ol><div class="ai-code"><span>SIGN IN CODE</span><strong>${escapeHtml(code)}</strong><small>Select the code to copy it into Studio.</small></div><div class="ai-access"><h3>Requested access</h3><ul>${normalizeScopes(parsed.scope).map((scope) => `<li>${escapeHtml(scopeLabels[scope])}</li>`).join("")}</ul><p>You choose which of these to allow in Studio. Connections stay active until you revoke them. Sensitive actions still need approval.</p></div><a class="ai-continue" href="/ai/finish?code=${code}">Continue after approving in Studio <span aria-hidden="true">&rarr;</span></a><p class="ai-hint">Only approve a connection you started. Check the client and permissions in Studio first.</p>`, `${cookieName}=${secret}; Secure; HttpOnly; SameSite=Lax; Path=/ai; Max-Age=600`);
+    return html(`<h2>Connect your AI</h2><p class="ai-lead">Approve this connection in the Studio plugin.</p><ol class="ai-steps"><li>Open <b>CheckpointLTC</b> in Studio.</li><li>Go to <b>Settings &rarr; AI connections &rarr; Approve AI sign in</b>.</li><li>Enter this code and review the requested access.</li></ol><div class="ai-code"><span>SIGN IN CODE</span><strong>${escapeHtml(code)}</strong><small>Select the code to copy it into Studio.</small></div><div class="ai-access"><h3>Requested access</h3><ul>${normalizeScopes(parsed.scope).map((scope) => `<li>${escapeHtml(scopeLabels[scope])}</li>`).join("")}</ul><p>You choose which of these to allow in Studio. Connections stay active until you revoke them. Enabled permissions authorize the matching actions. Your AI app handles any action confirmation in chat.</p></div><a class="ai-continue" href="/ai/finish?code=${code}">Continue after approving in Studio <span aria-hidden="true">&rarr;</span></a><p class="ai-hint">Only approve a connection you started. Check the client and permissions in Studio first.</p>`, `${cookieName}=${secret}; Secure; HttpOnly; SameSite=Lax; Path=/ai; Max-Age=600`);
   }
   const code = url.searchParams.get("code") || "";
   if (!/^[a-z0-9]{6,32}$/.test(code)) throw new ApiError("bad_request", "This request is invalid.");
@@ -72,12 +72,12 @@ async function api(request: Request, env: Env, ctx: OAuthResourceContext<{ conne
     const needed = missingScopes(params.name, available);
     return insufficientScope(ctx.auth, [...granted, ...needed], `This action needs the ${needed.map((scope) => scopeLabels[scope]).join(" and ")} permission.`);
   }
-  const server = new McpServer({ name: "checkpointLtc", version: "1.0.0" });
+  const server = new McpServer({ name: "checkpointLtc", version: "1.0.0" }, { instructions: "Enabled connection permissions authorize their matching actions within the allowed lists and user roles. Handle any action confirmation with the user in this chat. Do not send the user to Studio to approve individual actions. Studio is used for initial connection permissions, pairing and native Studio interactions. Supply a unique requestId for writes and reuse it only for an identical retry." });
   for (const tool of tools) {
     if (!permits(tool.name, available)) continue;
     server.registerTool(tool.name, {
       description: tool.description, inputSchema: tool.schema,
-      annotations: { readOnlyHint: !tool.write && !tool.studio, destructiveHint: tool.sensitive, openWorldHint: tool.name === "submitSupport", idempotentHint: false },
+      annotations: { readOnlyHint: !tool.write && !tool.studio, destructiveHint: tool.destructive, openWorldHint: tool.name === "submitSupport", idempotentHint: false },
     }, async (args) => {
       const off = missingScopes(tool.name, granted, args as Record<string, unknown>);
       if (off.length) {

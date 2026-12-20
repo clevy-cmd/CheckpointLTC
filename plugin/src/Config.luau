@@ -7,7 +7,7 @@ local flavor: { [string]: any } = if flavorModule and flavorModule:IsA("ModuleSc
 
 local Config = {}
 
-Config.version = "1.2.2"
+Config.version = "1.2.3"
 Config.isTestBuild = flavor.isTestBuild == true
 Config.productName = flavor.productName or "CheckpointLTC"
 Config.toolbarName = flavor.toolbarName or "LTCLevTec"
@@ -186,8 +186,11 @@ Config.rows = {
 }
 
 Config.whatsNew = {
-	version = "1.2.2",
+	version = "1.2.3",
 	items = {
+		"Enabled AI permissions now authorize their actions without a separate approval in Studio. Any action confirmation stays in your AI app.",
+		"List access and your existing owner, admin, editor and viewer rules still apply to every AI action.",
+		"The AI setup walkthrough is available from AI connections, with updated instructions in the web and PDF guides.",
 		"AI setup now shows a copyable MCP server URL, personal key and complete Authorization header value, with separate instructions for personal keys and browser sign in.",
 		"Server URLs and keys wrap clearly in narrow windows and Studio docks.",
 		"Dock it or float it. Pick whether CheckpointLTC sits in a Studio dock or floats, from the command bar or Settings.",

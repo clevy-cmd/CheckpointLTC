@@ -60,15 +60,6 @@ async function tool(conn, name, args = {}, write = false) {
   return result.data;
 }
 
-async function approved(conn, name, args) {
-  const requestId = randomUUID();
-  const pending = await tool(conn, name, { ...args, requestId });
-  check(`${name} asks for approval`, pending.approvalRequired && pending.approvalId);
-  const approved = await request(`/v1/mcp/approvals/${pending.approvalId}`, "POST", conn.user, { approved: true });
-  check("human approval recorded", approved.status === 200);
-  return tool(conn, name, { ...args, requestId, approvalId: pending.approvalId });
-}
-
 async function main() {
   const allScopes = ["read", "tasks", "comments", "lists", "assign", "trash", "delete", "sharing", "notifications", "reports", "files", "studioView", "studioControl", "studioTasks", "studioEdit", "account"];
   const unauthenticated = await request("/mcp", "POST", null, {});
@@ -96,6 +87,7 @@ async function main() {
   check("metadata discovery", (await request("/.well-known/oauth-protected-resource/mcp")).status === 200);
   const initialized = await rpc(ca.key, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "checkpointTest", version: "1.0.0" } });
   check("MCP initialization negotiates protocol", initialized.status === 200 && initialized.data.result?.protocolVersion);
+  check("server directs action confirmation to chat", initialized.data.result.instructions?.includes("Do not send the user to Studio to approve individual actions."));
   const catalog = await rpc(ca.key, "tools/list");
   check("full camelCase tool catalog", catalog.status === 200 && catalog.data.result?.tools?.length > 90 && catalog.data.result.tools.every((entry) => /^[a-z][a-zA-Z0-9]+$/.test(entry.name)));
   check("MCP has no credential creation tool", !catalog.data.result.tools.some((entry) => entry.name === "createMcpKey"));
@@ -138,9 +130,9 @@ async function main() {
   const made = await tool(ca, "createTask", { listId: listA, text }, true);
   check("createTask dispatches existing handler", made.item?.text === text);
   const trashList = await tool(ca, "deleteList", { listId: listA }, true);
-  check("trashing a whole list asks first", trashList.approvalRequired && trashList.approvalId);
-  check("denied list trash is recorded", (await request(`/v1/mcp/approvals/${trashList.approvalId}`, "POST", a, { approved: false })).status === 200);
-  check("list survives a denied trash", (await tool(ca, "getList", { listId: listA })).list?.id === listA);
+  check("enabled trash permission moves the list immediately", trashList.deleted === true && !trashList.approvalRequired);
+  check("enabled trash permission restores the list", (await tool(ca, "restoreList", { listId: listA }, true)).list?.id === listA);
+  check("disabled trash permission cannot move the list", !(await tool(granular, "deleteList", { listId: listA }, true)).deleted);
   const itemId = made.item.id;
   check("search reads an allowed task", (await tool(ca, "search", { query: text })).items?.some((item) => item.id === itemId));
   check("search pagination applies offset", (await tool(ca, "search", { query: text, offset: 1 })).items?.length === 0);
@@ -166,15 +158,21 @@ async function main() {
   check("versioned editing works", edited.item?.text.endsWith("edited"));
   check("stale text edit refused", (await tool(ca, "updateTask", { itemId, text: "Stale text", version: done.item.version }, true)).error?.code === "conflict");
   check("MCP key cannot manage its own grants", (await request("/v1/mcp/connections", "POST", { userId: a.userId, key: ca.key }, { label: "forbidden", scopes: ["read"], listIds: null })).status === 401);
-  const pending = await tool(ca, "rotateShareCode", { listId: listA }, true);
-  check("sharing needs human approval", pending.approvalRequired === true);
-  check("MCP key cannot approve itself", (await request(`/v1/mcp/approvals/${pending.approvalId}`, "POST", { userId: a.userId, key: ca.key }, { approved: true })).status === 401);
-  check("another user cannot approve", (await request(`/v1/mcp/approvals/${pending.approvalId}`, "POST", b, { approved: true })).status === 404);
-  await request(`/v1/mcp/approvals/${pending.approvalId}`, "POST", a, { approved: true });
-  check("approval cannot change targets", (await tool(ca, "rotateShareCode", { listId: listB, approvalId: pending.approvalId }, true)).error?.code === "not_found");
-  const code = await tool(ca, "rotateShareCode", { listId: listA, approvalId: pending.approvalId }, true);
-  check("approved share code action works", typeof code.shareCode === "string");
-  check("approval cannot be replayed", (await tool(ca, "rotateShareCode", { listId: listA, approvalId: pending.approvalId }, true)).error?.code === "forbidden");
+  const shareRequestId = randomUUID();
+  const code = await tool(ca, "rotateShareCode", { listId: listA, requestId: shareRequestId });
+  check("enabled sharing permission works without plugin approval", typeof code.shareCode === "string" && !code.approvalRequired);
+  check("sharing retry returns its original receipt", (await tool(ca, "rotateShareCode", { listId: listA, requestId: shareRequestId })).shareCode === code.shareCode);
+  check("sharing still refuses a foreign target", (await tool(ca, "rotateShareCode", { listId: listB }, true)).error?.code === "not_found");
+  check("disabled sharing cannot rotate a code", !(await tool(narrow, "rotateShareCode", { listId: listA }, true)).shareCode);
+  check("connection panel has no action approval queue", (await request("/v1/mcp/connections", "GET", a)).data.approvals?.length === 0);
+  check("catalog has no per-action approval tools", !catalog.data.result.tools.some((entry) => ["requestActionApproval", "getActionApproval"].includes(entry.name)));
+  check("destructive actions are marked for the chat host", catalog.data.result.tools.find((entry) => entry.name === "deleteList").annotations.destructiveHint === true);
+  const assigned = await tool(ca, "setTaskAssignees", { itemId, assigneeIds: [a.userId] }, true);
+  check("enabled assignment applies without plugin approval", assigned.item?.assigneeIds?.includes(a.userId) && !assigned.approvalRequired);
+  const disposable = await tool(ca, "createTask", { listId: listA, text: "Permanent deletion fixture" }, true);
+  check("task trash executes without plugin approval", (await tool(ca, "deleteTask", { itemId: disposable.item.id }, true)).deleted === true);
+  const erased = await tool(ca, "deleteTrash", { items: [disposable.item.id] }, true);
+  check("enabled permanent deletion executes without plugin approval", !erased.error && !erased.approvalRequired && !(await tool(ca, "getTrash")).items?.some((item) => item.id === disposable.item.id));
   const runtime = await request("/v1/mcp/runtimes", "POST", a, { placeId: 123, label: "Scratch fixture", version: "1.1.3" });
   check("runtime starts paused", runtime.status === 201 && runtime.data.paused);
   const runtimeId = runtime.data.studioSessionId;
@@ -191,6 +189,8 @@ async function main() {
   check("Studio results above 64 KiB are accepted within bounds", finishedCommand.status === 200);
   check("AI can read command outcome", (await tool(ca, "getStudioCommand", { commandId: queued.commandId })).status === "succeeded");
   check("other user's command reference refused", (await tool(cb, "getStudioCommand", { commandId: queued.commandId })).error?.code === "not_found");
+  const linked = await tool(ca, "linkSelection", { studioSessionId: runtimeId, itemId, selectionToken: "a".repeat(32), selectionPath: "Workspace.CarModel" }, true);
+  check("enabled Studio task permission queues linking without approval", linked.status === "queued" && !linked.approvalRequired);
   check("place changes stop runtime", (await request(`/v1/mcp/runtimes/${runtimeId}/poll`, "POST", a, { placeId: 999 })).status === 409);
   const registered = await request("/ai/register", "POST", null, { client_name: "Checkpoint test", redirect_uris: ["http://127.0.0.1:9999/callback"], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] });
   check("OAuth public client registration", registered.status === 201);
@@ -242,6 +242,10 @@ async function main() {
   check("OAuth revocation immediately blocks tool calls", (await rpc(refreshed.data.access_token, "tools/list")).status !== 200);
   check("revocation blocks refresh", (await token({ grant_type: "refresh_token", client_id: registered.data.client_id, refresh_token: refreshed.data.refresh_token })).status !== 200);
   check("authorization code is single use", (await token({ grant_type: "authorization_code", client_id: registered.data.client_id, code: oauthCode, redirect_uri: "http://127.0.0.1:9999/callback", code_verifier: verifier })).status !== 200);
+  await request(`/v1/mcp/connections/${narrow.id}`, "PATCH", a, { paused: true });
+  check("paused connection cannot call tools", (await rpc(narrow.key, "tools/list")).status !== 200);
+  await request(`/v1/mcp/connections/${narrow.id}`, "PATCH", a, { paused: false });
+  check("resumed connection keeps its existing access", (await tool(narrow, "getList", { listId: listA })).list?.id === listA);
   await request(`/v1/mcp/connections/${narrow.id}`, "DELETE", a);
   check("manual key revoked immediately", (await rpc(narrow.key, "tools/list")).status !== 200);
   await delay(1200);
