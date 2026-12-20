@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CheckpointLTC · Shared to do lists inside Roblox Studio</title>
-<meta name="description" content="CheckpointLTC is a Roblox Studio plugin that gives your team shared to do lists right inside Studio. Live sync, board view, script line links, TODO scanning and player bug reports.">
+<meta name="description" content="CheckpointLTC is a Roblox Studio plugin that gives your team shared to do lists right inside Studio. Live sync, optional AI connections through MCP, offline work, script links and player bug reports.">
 <link rel="canonical" href="https://checkpointltc.ltclevtec.com/">
 <meta name="theme-color" content="#060c18">
 <meta property="og:type" content="website">
@@ -19,42 +19,49 @@
 <meta property="og:image:alt" content="The CheckpointLTC plugin window showing a shared game launch checklist">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="CheckpointLTC · Your team's to do list, inside Studio">
-<meta name="twitter:description" content="Shared to do lists for Roblox Studio, with live sync, script line links and TODO scanning.">
+<meta name="twitter:description" content="Shared to do lists for Roblox Studio, with AI connections, live sync, offline work and script links.">
 <meta name="twitter:image" content="https://checkpointltc.ltclevtec.com/site/og-home.jpg">
 <link rel="icon" type="image/png" href="/site/icon.png">
 <link rel="preload" href="/site/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/site/site.css?v=11">
-<script src="/site/site.js?v=8" defer></script>
+<link rel="stylesheet" href="/site/home-refresh.css?v=2">
+<link rel="stylesheet" href="/site/demo.css?v=1">
+<script src="/site/site.js?v=9" defer></script>
+<script src="/site/demo.js?v=1" defer></script>
+<script src="/site/ai-story.js?v=2" defer></script>
 </head>
-<body>
+<body class="home-page">
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="grid" aria-hidden="true"></div>
 
 <header class="top">
   <a class="brand" href="/"><img src="/site/icon.png" alt="" width="28" height="28"><span>CheckpointLTC</span></a>
-  <nav>
+  <nav aria-label="Main">
     <a href="#demo">Try it</a>
+    <a href="#ai-connections">AI connections</a>
     <a href="#features">Features</a>
     <a href="#video">Video</a>
     <a class="keep" href="/guide">Guide</a>
     <a href="/updates">Updates</a>
     <a href="#discord">Discord</a>
     <a class="get" href="https://create.roblox.com/store/asset/104522423965573" target="_blank" rel="noopener">Get the plugin</a>
-    <details class="menu"><summary aria-label="Menu"><i></i><i></i><i></i></summary><div class="menu-panel"><a href="#demo">Try it</a><a href="#features">Features</a><a href="#video">Video</a><a href="/guide">Guide</a><a href="/updates">Updates</a><a href="#discord">Discord</a></div></details>
+    <details class="menu"><summary aria-label="Menu"><i></i><i></i><i></i></summary><div class="menu-panel"><a href="#demo">Try it</a><a href="#ai-connections">AI connections</a><a href="#features">Features</a><a href="#video">Video</a><a href="/guide">Guide</a><a href="/updates">Updates</a><a href="#discord">Discord</a></div></details>
   </nav>
 </header>
 
-<main>
+<main id="main">
   <svg class="track" aria-hidden="true"><path class="road"></path><path class="lit"></path><g class="pads"></g><rect class="runner" width="14" height="14" x="-7" y="-7"></rect></svg>
 
   <section class="hero" data-side="l">
     <div class="hero-copy">
+      <a class="release-link" href="#ai-connections"><span>New in 1.2</span> Your AI app can join the workflow <span aria-hidden="true">↗</span></a>
       <h1>Your team's<br>to do list,<br><span class="scribble">inside Studio.<svg viewBox="0 0 400 24" preserveAspectRatio="none" aria-hidden="true"><path d="M3 15 C 60 7, 120 19, 190 11 S 320 6, 397 13"></path></svg></span></h1>
-      <p class="lede">Stop keeping your task list in a Discord thread nobody scrolls back through. CheckpointLTC puts it right next to your Explorer, shared with your whole team, updating live.</p>
+      <p class="lede">Stop keeping your task list in a Discord thread nobody scrolls back through. CheckpointLTC puts it right next to your Explorer, shared with your whole team, updating live. Now your AI app can work with it too, with permissions you choose.</p>
       <div class="actions">
         <a class="button primary" href="https://create.roblox.com/store/asset/104522423965573" target="_blank" rel="noopener">Get it on the Creator Store</a>
         <a class="button" href="#demo">Try the live demo</a>
       </div>
-      <p class="fine">Version 1.2.0 · Available on the Creator Store · Log in with Roblox</p>
+      <p class="fine">Version 1.2.2 · Available on the Creator Store · Log in with Roblox</p>
     </div>
     <div class="live" aria-hidden="true">
       <div class="live-head"><span>Spawn Lobby Update</span><span class="live-count">0 of 5</span></div>
@@ -78,59 +85,86 @@
     <figure class="shot wide" data-depth="0.03" data-rot="-0.6deg"><img src="/site/shots/studio-context.webp" alt="CheckpointLTC open inside Roblox Studio, next to the Explorer" loading="lazy" decoding="async" width="1600" height="866"></figure>
   </section>
 
+  <section class="ai-story" id="ai-connections" data-side="r">
+    <div class="intro right">
+      <h2>Your AI app.<br><mark>Your actual workflow.</mark></h2>
+      <p class="sub">Turn a plan into tasks without copying everything back and forth. Connect Claude, Codex, or another app that supports MCP. You choose which lists it can see and what it can do.</p>
+    </div>
+    <div class="ai-walkthrough">
+      <div class="ai-steps">
+        <article class="ai-step" id="ai-plan" data-ai-step="plan">
+          <h3>From a conversation<br>to a real task list.</h3>
+          <p>Ask your connected AI app to make a launch checklist, organize a messy list, or add the next round of fixes. The tasks show up in CheckpointLTC, ready for your team.</p>
+          <a href="#demo" data-demo-start="ai">Try an example in the demo <span aria-hidden="true">↗</span></a>
+        </article>
+        <article class="ai-step" id="ai-control" data-ai-step="control">
+          <h3>You decide<br>what gets through.</h3>
+          <p>Give each connection its own permissions and list access. Sensitive actions wait for your approval. Change permissions, pause a connection, or revoke it from inside the plugin.</p>
+          <a href="/guide#version-1-2">Read about permissions <span aria-hidden="true">↗</span></a>
+        </article>
+        <article class="ai-step" id="ai-studio" data-ai-step="studio">
+          <h3>Work with the place<br>you have open.</h3>
+          <p>With Studio permissions enabled and the plugin connected, your AI app can use supported Studio tools. Read the selected objects or scripts you allow, then keep the work tied to the right task.</p>
+          <a href="/ai-video">Watch me set it up <span aria-hidden="true">↗</span></a>
+        </article>
+      </div>
+      <div class="ai-preview">
+        <div class="ai-preview-top"><span>CheckpointLTC</span><span>AI connections</span></div>
+        <div class="ai-preview-rule"></div>
+        <div class="ai-preview-tabs" role="group" aria-label="Preview AI features">
+          <button type="button" data-ai-show="plan" aria-pressed="true">Tasks</button>
+          <button type="button" data-ai-show="control" aria-pressed="false">Permissions</button>
+          <button type="button" data-ai-show="studio" aria-pressed="false">Studio</button>
+        </div>
+        <div data-ai-panel="plan">
+
+          <blockquote>Make a launch checklist for the lobby. Put the gameplay checks and polish in separate sections.</blockquote>
+          <div class="ai-result"><span class="ai-result-label">Game launch checklist</span><p>Gameplay <span>3 tasks</span></p><ul><li>Test the spawn points</li><li>Check mobile controls</li><li>Run a full team playtest</li></ul><p>Polish <span>2 tasks</span></p><ul><li>Update the game thumbnail</li><li>Check the lobby audio</li></ul></div>
+          <p class="ai-preview-note">Your AI app makes the request. CheckpointLTC checks its access.</p>
+        </div>
+        <div data-ai-panel="control" hidden>
+          <p class="ai-example-label">Example connection · Claude</p>
+          <div class="ai-permission"><span>Read lists and tasks</span><b>Allowed</b></div>
+          <div class="ai-permission"><span>Create and edit tasks</span><b>Allowed</b></div>
+          <div class="ai-permission"><span>Read Studio scripts</span><b class="off">Off</b></div>
+          <div class="ai-approval"><p>Waiting for you</p><strong>Delete a list</strong><span>Check the details, then approve or deny in the plugin.</span></div>
+          <p class="ai-preview-note">A preview of the controls. Try changing permissions in the demo below.</p>
+        </div>
+        <div data-ai-panel="studio" hidden>
+          <img class="ai-studio-shot" src="/site/shots/car-linked.webp" width="670" height="440" loading="lazy" decoding="async" alt="The real CarModel selected in Roblox Studio with the plugin's cyan object highlight">
+          <div class="ai-linked-task"><span class="ai-task-check" aria-hidden="true"></span><div><strong>Check the car wheel alignment</strong><p>Sample task &middot; Linked to Workspace.CarModel</p><a href="#demo" data-demo-start="car">Open this task in the demo &nearr;</a></div></div><p class="ai-preview-note">Opening a linked task can highlight its object in Studio. Your AI app can read supported selection context when you allow it.</p>
+        </div>
+        <div class="ai-preview-bottom"><span class="status-dot"></span> Your connection. Your permissions.</div>
+      </div>
+    </div>
+    <div class="ai-story-links"><a class="button primary" href="/ai-video">Watch the AI setup video</a><a class="button" href="/guide#version-1-2">Read the setup guide</a><span>MCP connects your AI app to the plugin. You bring the AI app.</span></div>
+  </section>
+
   <section class="demo-wrap" id="demo" data-side="l">
     <div class="intro">
       <h2>Go on, <mark>click around.</mark></h2>
-      <p class="sub">This is a working copy of the plugin window. Check things off, open a task, drag them around, flip to board view, or press <kbd>/</kbd> for the command bar. Nothing saves, so break whatever you want.</p>
+      <p class="sub">Add a task, assign your teammates, move it to another section, or try an example AI request. This browser demo follows the plugin's layout. Everything stays in this tab and disappears when you reload.</p>
     </div>
-    <div class="window" id="app" tabindex="0" aria-label="CheckpointLTC demo">
-      <div class="titlebar">
-        <button class="icon menu-toggle" data-act="sidebar" aria-label="Show lists">☰</button>
-        <span class="title">CheckpointLTC</span>
-        <span class="spacer"></span>
-        <button class="icon" data-act="command" aria-label="Command bar" title="Command bar   /">⌕</button>
-        <button class="icon" data-act="reset" aria-label="Reset demo" title="Reset the demo">↺</button>
-      </div>
-      <div class="rule"><span></span><span></span></div>
-      <div class="body">
-        <aside class="sidebar">
-          <button class="new" data-act="newlist">New list</button>
-          <p class="group">My lists</p>
-          <div class="lists"></div>
-        </aside>
-        <section class="main">
-          <div class="head">
-            <div>
-              <p class="list-title"></p>
-              <p class="list-meta"></p>
-              <div class="progress"><span></span></div>
-            </div>
-            <div class="head-actions">
-              <button class="icon" data-act="board" aria-label="Board view" title="List or board view">▦</button>
-            </div>
-          </div>
-          <div class="chips"></div>
-          <div class="tasks"></div>
-          <form class="composer"><input type="text" maxlength="240" placeholder="Add a task and press Enter" aria-label="New task"><span class="count"></span></form>
-        </section>
-        <aside class="drawer" aria-hidden="true"></aside>
-      </div>
-      <div class="palette" hidden>
-        <input type="text" placeholder="Type a list, a task or an action" aria-label="Command bar">
-        <div class="results"></div>
-      </div>
-      <div class="toasts"></div>
+    <div class="demo-launchers" role="group" aria-label="Things to try in the demo">
+      <button type="button" data-demo-start="list">Work on a list</button>
+      <button type="button" data-demo-start="board">Try board view</button>
+      <button type="button" data-demo-start="ai">Try AI connections</button>
+      <button type="button" data-demo-start="scan">Scan example TODOs</button>
     </div>
+    <div class="plugin-demo" id="app" tabindex="-1" aria-label="Interactive CheckpointLTC demo">
+      <p class="demo-loading">The interactive demo needs JavaScript. You can still <a href="/guide">explore every feature in the guide</a>.</p>
+    </div>
+    <div class="demo-footnote"><span>Browser demo · Example data · No account or AI connection needed</span><button type="button" data-demo-start="reset">Reset demo ↺</button></div>
   </section>
 
   <section class="row" id="features" data-side="r">
     <div class="copy">
       <h2>Everything about a task, <mark>one click away.</mark></h2>
-      <p class="sub">Click a task and its details slide in from the side. Every change saves on its own, and your teammates see it on their next refresh.</p>
+      <p class="sub">Click a task and its details slide in from the side. In the plugin, changes save on their own and your teammates see them on their next refresh. Optional offline mode keeps task edits on this computer until they can sync.</p>
       <ul class="ticks">
         <li><b>Priority, due dates and labels</b> for Scripting, UI, VFX and Bug</li>
         <li><b>Sections and notes</b> so a big list stays readable</li>
-        <li><b>Assign it</b> to one person and it shows up in their My tasks</li>
+        <li><b>Assign it</b> to one or more people and it shows up in their My tasks</li>
         <li><b>Comments with @mentions</b> that ping the right person</li>
         <li><b>Who changed it last</b>, and when, right under the title</li>
       </ul>
@@ -150,15 +184,6 @@
     <div class="pics pair">
       <figure class="shot" data-depth="0.04" data-rot="-1.4deg"><img src="/site/shots/board.webp" alt="Board view with a column for each section" loading="lazy" decoding="async" width="925" height="694"></figure>
       <figure class="shot small" data-depth="0.1" data-rot="2.2deg"><img src="/site/shots/command2.webp" alt="The command bar finding an action and two tasks" loading="lazy" decoding="async" width="925" height="694"></figure>
-    </div>
-  </section>
-
-  <section class="row" id="ai-connections" data-side="r">
-    <div class="copy">
-      <h2>Bring your <mark>AI app.</mark></h2>
-      <p class="sub">Connect an AI app that supports MCP from AI connections in the plugin. Choose its permissions and lists, approve sensitive actions, and pause or revoke it whenever you want.</p>
-      <p class="sub">Optional offline mode keeps task changes on this computer until they sync with my server. Finished tasks gather in a foldable Done group, and due dates show right on each task.</p>
-      <p class="sub"><a href="/guide#version-1-2">Read the setup guide</a> or open the <a href="/ai-video">connection video page</a>. The video is coming soon.</p>
     </div>
   </section>
 
@@ -271,7 +296,7 @@
         <p class="heads-up"><b>Heads up</b> I recorded this on an older version of the plugin, so a few things look different now. It still shows most of the basic features. See <a href="/updates">Updates</a> for everything that changed since.</p>
       </div>
       <div class="player yt">
-        <iframe src="https://www.youtube-nocookie.com/embed/iwKIRjEmwGg" title="CheckpointLTC video on YouTube" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+        <iframe src="https://www.youtube-nocookie.com/embed/iwKIRjEmwGg" title="CheckpointLTC plugin tour on YouTube" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
       </div>
       <div class="actions">
         <a class="button" href="https://www.youtube.com/watch?v=iwKIRjEmwGg" target="_blank" rel="noopener">Watch on YouTube</a>
@@ -302,7 +327,7 @@
   <section class="row guide-promo" data-side="l">
     <div class="copy">
       <h2>Every button, <mark>written down.</mark></h2>
-      <p class="sub">I wrote a complete guide with screenshots, a full worked example and every limit. Read it here in your browser, or grab the 65 page PDF. The plugin has a Download Guide button too, right above your version number.</p>
+      <p class="sub">I wrote a complete guide with screenshots, a full worked example and every limit. Read it here in your browser, or grab the 66 page PDF. The plugin has a Download Guide button too, right above your version number.</p>
       <div class="actions">
         <a class="button primary" href="/guide">Read the guide</a>
         <a class="button" href="/guide.pdf" download="CheckpointLTC Guide.pdf">Download the PDF</a>
