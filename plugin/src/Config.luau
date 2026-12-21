@@ -7,7 +7,7 @@ local flavor: { [string]: any } = if flavorModule and flavorModule:IsA("ModuleSc
 
 local Config = {}
 
-Config.version = "1.2.3"
+Config.version = "1.2.4"
 Config.isTestBuild = flavor.isTestBuild == true
 Config.productName = flavor.productName or "CheckpointLTC"
 Config.toolbarName = flavor.toolbarName or "LTCLevTec"
@@ -185,7 +185,7 @@ Config.rows = {
 }
 
 Config.whatsNew = {
-	version = "1.2.3",
+	version = "1.2.4",
 	items = {
 		"Enabled AI permissions now authorize their actions without a separate approval in Studio. Any action confirmation stays in your AI app.",
 		"Saved requests let you check a lost create, copy, import or support reply before retrying. Earlier-session offline drafts stay available for review.",

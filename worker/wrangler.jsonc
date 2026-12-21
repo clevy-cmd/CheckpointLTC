@@ -37,7 +37,7 @@
   "vars": {
     "mcpEnabled": "true",
     "mcpWritesEnabled": "true",
-    "latestPluginVersion": "1.2.3",
+    "latestPluginVersion": "1.2.4",
     "minPluginVersion": "1.0.0",
     "requireVerification": "true",
     "publicOrigin": "https://checkpointltc.ltclevtec.com",
