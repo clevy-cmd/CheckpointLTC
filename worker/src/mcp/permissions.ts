@@ -43,7 +43,7 @@ const groups: [McpScope[], string[]][] = [
     "getStudioCommand", "cancelStudioCommand",
   ]],
   [["tasks"], ["createTask", "updateTask", "setTaskDone", "moveTask", "splitTask", "setTaskSection", "setPresence", "clearPresence"]],
-  [["tasks", "lists"], ["undo"]],
+  [["read"], ["undo"]],
   [["comments"], ["addComment", "deleteComment"]],
   [["lists"], ["createList", "importList", "updateList", "renameList", "setListArchived", "setListPlace", "duplicateList", "forgetList", "exportList"]],
   [["assign"], ["setTaskAssignees", "setAutoAssignees", "assignList", "unassignList"]],

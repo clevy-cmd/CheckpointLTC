@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { limits, moderationCategories, type ModerationCategory } from "./config";
+import { movieDuration } from "./video";
 
 export type Scores = Record<ModerationCategory, number>;
 
@@ -42,10 +43,11 @@ function parseScores(answer: unknown): Scores | null {
     }
     const scores = zero();
     if (typeof raw.fine !== "boolean") return null;
-    if (raw.fine) return scores;
-    const category = moderationCategories.find((c) => c === raw.category) ?? "illegal";
-    const confidence = Number(raw.confidence);
-    scores[category] = Number.isFinite(confidence) ? Math.min(1, Math.max(0, confidence)) : 1;
+    if (typeof raw.confidence !== "number" || !Number.isFinite(raw.confidence) || raw.confidence < 0 || raw.confidence > 1) return null;
+    if (raw.fine) return raw.category === "none" ? scores : null;
+    const category = moderationCategories.find((c) => c === raw.category);
+    if (!category) return null;
+    scores[category] = raw.confidence;
     return scores;
   } catch {
     return null;
@@ -110,28 +112,31 @@ export async function moderateImage(env: Env, bytes: Uint8Array): Promise<Verdic
   }
 }
 
-export async function moderateVideo(env: Env, key: string): Promise<Verdict> {
+export async function moderateVideo(env: Env, key: string, source?: Uint8Array): Promise<Verdict> {
   if (env.environmentName === "local") {
     const object = await env.UPLOADS.get(key);
     const bytes = new Uint8Array(object ? await object.arrayBuffer() : new ArrayBuffer(0));
     return judge(env, stubScores(bytes), "stub check");
   }
+  const held = (reason: string): Verdict => ({ status: "unchecked", scores: zero(), worst: null, reason });
+  const original = source ?? new Uint8Array(await (await env.UPLOADS.get(key))?.arrayBuffer() ?? new ArrayBuffer(0));
+  const duration = movieDuration(original);
+  if (duration === null || duration > 60) return held("The video duration could not be checked, or exceeds the 60-second automatic sampling limit. Manual review is needed.");
+  const frames = Math.min(limits.videoMaxFrames, Math.max(1, Math.ceil(duration / limits.videoFrameEverySeconds)));
   const all: Scores[] = [];
-  for (let frame = 0; frame < limits.videoMaxFrames; frame++) {
+  for (let frame = 0; frame < frames; frame++) {
     const object = await env.UPLOADS.get(key);
-    if (!object) break;
+    if (!object) return held("The video became unavailable while checking it.");
     let image: Response;
     try {
       image = await env.MEDIA.input(object.body)
-        .output({ mode: "frame", time: `${frame * limits.videoFrameEverySeconds}s`, format: "jpg" })
+        .output({ mode: "frame", time: `${frames === 1 ? 0 : frame * Math.max(0, duration - 0.1) / (frames - 1)}s`, format: "jpg" })
         .response();
     } catch (err) {
-      if (frame > 0) break;
       console.error("video frame failed", err);
       return { status: "unchecked", scores: zero(), worst: null, reason: "Could not read frames from this video." };
     }
     if (!image.ok) {
-      if (frame > 0) break;
       return { status: "unchecked", scores: zero(), worst: null, reason: "Could not read frames from this video." };
     }
     const verdict = await moderateImage(env, new Uint8Array(await image.arrayBuffer()));
@@ -145,11 +150,16 @@ export async function moderateVideo(env: Env, key: string): Promise<Verdict> {
 
 export async function moderateText(env: Env, text: string): Promise<Verdict> {
   if (env.environmentName === "local") return judge(env, stubScores(new TextEncoder().encode(text)), "stub check");
+  if (text.length > 6000) return { status: "unchecked", scores: zero(), worst: null, reason: "This text file exceeds the automatic check limit. Its full content needs manual review." };
   try {
     const result = (await env.AI.run(textModel as keyof AiModels, {
-      messages: [{ role: "user", content: text.slice(0, 6000) }],
+      messages: [{ role: "user", content: text }],
     } as never)) as { response?: string | { safe?: boolean; categories?: string[] } };
     const response = result.response;
+    const recognized = typeof response === "string"
+      ? /^\s*(safe\s*|unsafe(?:\s|$)[\s\S]*)$/i.test(response)
+      : response !== null && typeof response === "object" && typeof response.safe === "boolean";
+    if (!recognized) return { status: "unchecked", scores: zero(), worst: null, reason: "The text checker gave an unreadable answer. Manual review is needed." };
     const unsafe =
       typeof response === "string" ? /unsafe/i.test(response) : response && typeof response === "object" ? response.safe === false : false;
     const scores = zero();

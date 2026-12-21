@@ -94,7 +94,14 @@ export type Display = {
 	offlineMode: boolean,
 }
 
-export type OfflineStatus = { down: boolean, waiting: number, syncing: boolean, conflicts: number }
+export type OfflineStatus = {
+	down: boolean,
+	waiting: number,
+	syncing: boolean,
+	conflicts: number,
+	attention: number,
+	storageWarning: boolean?,
+}
 
 export type State = {
 	ai: any?,
@@ -143,6 +150,8 @@ export type State = {
 	seenUpdate: string?,
 	lastChangeAt: number,
 	offline: OfflineStatus,
+	pendingRequests: number?,
+	requestStorageWarning: boolean?,
 }
 
 local defaultPrefs = {
@@ -226,7 +235,7 @@ local state: State = {
 	sidebarOpen = false,
 	updateVersion = nil,
 	lastChangeAt = 0,
-	offline = { down = false, waiting = 0, syncing = false, conflicts = 0 },
+	offline = { down = false, waiting = 0, syncing = false, conflicts = 0, attention = 0 },
 }
 
 Store.changed = Signal.new() :: Signal.Signal<State>

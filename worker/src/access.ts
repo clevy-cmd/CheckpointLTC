@@ -38,7 +38,8 @@ export async function resolveAccess(env: Env, listId: string, userId: number): P
                      WHERE ia.list_id = l.id AND ia.user_id = ?2 AND i.deleted_at IS NULL) AS has_task
        FROM lists l
        LEFT JOIN members m ON m.list_id = l.id AND m.user_id = ?2
-      WHERE l.id = ?1 AND l.deleted_at IS NULL`,
+      WHERE l.id = ?1 AND l.deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM list_removals r WHERE r.list_id = l.id AND r.user_id = ?2)`,
   )
     .bind(listId, userId)
     .first<ListRow & { member_role: MemberRole | null; assigned: number; visited: number; has_task: number }>();

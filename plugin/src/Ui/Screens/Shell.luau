@@ -163,7 +163,7 @@ local function newListMenu()
 			text = "Import from a JSON or Markdown file",
 			run = function()
 				task.spawn(function()
-					local file, problem = Files.pick({ "json", "md", "txt" }, 256 * 1024)
+					local file, problem = Files.pick({ "json", "md", "txt" }, 4 * 1024 * 1024)
 					if problem then
 						Actions.toast("error", problem)
 					elseif file then
@@ -288,6 +288,12 @@ function Shell.sidebar(ctx: any): any
 
 	local function navRow(text: string, glyph: string, active: boolean, count: number?, onClick: () -> ()): Frame
 		local row = Kit.surface(if active then "selected" else "sidebar", { ZIndex = 46 }, {})
+		Kit.separator({
+			Position = UDim2.new(0.03, 0, 1, -1),
+			Size = UDim2.new(0.94, 0, 0, 1),
+			ZIndex = 47,
+			Parent = row,
+		})
 		local marker =
 			Kit.surface("accent", { Size = UDim2.fromScale(0.012, 1), Visible = active, ZIndex = 47, Parent = row })
 		marker.Name = glyph

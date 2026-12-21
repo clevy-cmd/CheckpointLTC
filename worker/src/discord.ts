@@ -66,7 +66,7 @@ async function headshot(userId: number): Promise<string | undefined> {
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
-export async function postSubmission(env: Env, post: Post): Promise<{ threadId: string | null }> {
+export async function postSubmission(env: Env, post: Post): Promise<{ threadId: string | null; messageId?: string | null }> {
   const test = env.environmentName !== "production";
   const date = new Date();
   const label = post.kind === "bug" ? "Bug Report" : "Feedback";
@@ -116,13 +116,13 @@ export async function postSubmission(env: Env, post: Post): Promise<{ threadId: 
   const form = new FormData();
   form.set("payload_json", JSON.stringify(payload));
   if (post.attachment) form.set("files[0]", new Blob([post.attachment.bytes], { type: post.attachment.mime }), post.attachment.name);
-  const response = await fetch(`${webhookFor(env, post.kind)}?wait=true`, { method: "POST", body: form });
+  const response = await fetch(`${webhookFor(env, post.kind)}?wait=true`, { method: "POST", body: form, signal: AbortSignal.timeout(30_000) });
   if (!response.ok) {
     console.error("discord post failed", response.status, await response.text());
-    throw new ApiError("unavailable", "I couldn't deliver that right now. Try again in a few minutes.");
+    throw new ApiError("unavailable", "I couldn't deliver that right now. Try again in a few minutes.", { deliveryRejected: true });
   }
-  const message = (await response.json()) as { channel_id?: string };
-  return { threadId: message.channel_id ?? null };
+  const message = (await response.json()) as { channel_id?: string; id?: string };
+  return { threadId: message.channel_id ?? null, messageId: message.id ?? null };
 }
 
 export async function postToThread(
@@ -139,8 +139,8 @@ export async function postToThread(
   const form = new FormData();
   form.set("payload_json", JSON.stringify({ content, allowed_mentions: { parse: [] } }));
   if (file) form.set("files[0]", new Blob([file.bytes], { type: file.mime }), file.name);
-  const response = await fetch(`${webhookFor(env, kind)}?wait=true&thread_id=${encodeURIComponent(threadId)}`, { method: "POST", body: form });
-  if (!response.ok) throw new ApiError("unavailable", "Discord did not accept the message.");
+  const response = await fetch(`${webhookFor(env, kind)}?wait=true&thread_id=${encodeURIComponent(threadId)}`, { method: "POST", body: form, signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) throw new ApiError("unavailable", "Discord did not accept the message.", { deliveryRejected: true });
 }
 
 export async function reviewAlert(env: Env, text: string): Promise<void> {

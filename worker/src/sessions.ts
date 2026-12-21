@@ -63,6 +63,6 @@ export async function endSession(_request: Request, env: Env, caller: Caller, se
   const result = await env.DB.prepare("DELETE FROM sessions WHERE id = ? AND user_id = ?")
     .bind(sessionId, caller.userId)
     .run();
-  if (result.meta.changes !== 1) throw new ApiError("not_found", "That device is already signed out.");
+  if (result.meta.changes === 0) throw new ApiError("not_found", "That device is already signed out.");
   return json({ signedOut: true });
 }

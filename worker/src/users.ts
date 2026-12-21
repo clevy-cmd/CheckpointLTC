@@ -54,6 +54,11 @@ async function remember(env: Env, users: PublicUser[]): Promise<void> {
 
 export async function usersById(env: Env, ids: number[]): Promise<Map<number, PublicUser>> {
   const unique = [...new Set(ids)].filter((id) => Number.isSafeInteger(id) && id > 0).slice(0, 100);
+  if (env.environmentName === "local") {
+    const fixtures = unique.filter((id) => id !== 9_999_999_999_999).map((userId) => ({ userId, name: `user${userId}`, displayName: `User ${userId}` }));
+    await remember(env, fixtures);
+    return new Map(fixtures.map((user) => [user.userId, user]));
+  }
   const found = new Map<number, PublicUser>();
   if (unique.length === 0) return found;
   const cached = await env.DB.prepare(
@@ -82,6 +87,7 @@ export async function usersById(env: Env, ids: number[]): Promise<Map<number, Pu
 }
 
 export async function userExists(env: Env, userId: number): Promise<boolean> {
+  if (env.environmentName === "local") return Number.isSafeInteger(userId) && userId > 0 && userId !== 9_999_999_999_999;
   const cached = await env.DB.prepare("SELECT 1 AS ok FROM roblox_users WHERE user_id = ?").bind(userId).first<{ ok: number }>();
   if (cached) return true;
   const users = toUsers(await robloxPost("https://users.roblox.com/v1/users", { userIds: [userId], excludeBannedUsers: false }));
@@ -90,6 +96,10 @@ export async function userExists(env: Env, userId: number): Promise<boolean> {
 }
 
 export async function userByName(env: Env, username: string): Promise<PublicUser | null> {
+  if (env.environmentName === "local") {
+    const userId = Number(/^user(\d+)$/i.exec(username)?.[1]);
+    return Number.isSafeInteger(userId) && userId > 0 ? { userId, name: `user${userId}`, displayName: `User ${userId}` } : null;
+  }
   const cached = await env.DB.prepare(
     "SELECT user_id, name, display_name, fetched_at FROM roblox_users WHERE name = ? COLLATE NOCASE",
   )

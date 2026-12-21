@@ -62,11 +62,11 @@ async function api(request: Request, env: Env, ctx: OAuthResourceContext<{ conne
     available = availableScopes(caller.connection).filter((scope) => tokenScopes.includes(scope as McpScope));
   }
   const granted = JSON.parse(caller.connection.scopes) as string[];
-  const envelope = await readBody(request, 420 * 1024);
+  const envelope = await readBody(request, 8 * 1024 * 1024);
   if (typeof envelope.method !== "string") return json({ error: "Invalid MCP request." }, 400);
   const params = envelope.params as { name?: string; arguments?: unknown } | undefined;
   const argumentBytes = new TextEncoder().encode(JSON.stringify(params?.arguments || {})).byteLength;
-  const max = params?.name === "importList" ? 264 * 1024 : params?.name === "uploadPart" ? 410 * 1024 : 8 * 1024;
+  const max = params?.name === "importList" ? 8 * 1024 * 1024 : params?.name === "uploadPart" ? 410 * 1024 : 8 * 1024;
   if (argumentBytes > max) throw new ApiError("too_large", "Tool arguments are too large.");
   if (oauth && envelope.method === "tools/call" && typeof params?.name === "string" && tools.some((tool) => tool.name === params.name) && !permits(params.name, available)) {
     const needed = missingScopes(params.name, available);
@@ -94,7 +94,7 @@ async function api(request: Request, env: Env, ctx: OAuthResourceContext<{ conne
       }
     });
   }
-  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true, maxRequestBodySize: 420 * 1024 });
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true, maxRequestBodySize: 8 * 1024 * 1024 });
   await server.connect(transport);
   return transport.handleRequest(request, { parsedBody: envelope });
 }
@@ -108,7 +108,7 @@ export async function mcpFetch(request: Request, env: Env, ctx: ExecutionContext
   const origin = request.headers.get("origin");
   if (origin && origin !== env.publicOrigin) throw new ApiError("forbidden", "This origin is not allowed.");
   await enforceRateLimit(env.ipLimiter, request.headers.get("cf-connecting-ip") || "unknown");
-  env = { ...env, OAUTH_KV: oauthStore(env) };
+  env = { ...env, OAUTH_KV: oauthStore(env,{dynamicRegistration:url.pathname==="/ai/register" && request.method==="POST"}) };
   const provider = new OAuthProvider<Env>({
     apiRoute: "/mcp", authorizeEndpoint: "/ai/authorize", tokenEndpoint: "/ai/token",
     clientRegistrationEndpoint: "/ai/register", clientIdMetadataDocumentEnabled: true,
@@ -144,7 +144,7 @@ export async function mcpFetch(request: Request, env: Env, ctx: ExecutionContext
     headers.set("referrer-policy", "no-referrer");
     headers.set("permissions-policy", "geolocation=(), camera=(), microphone=()");
     headers.set("cross-origin-opener-policy", "same-origin");
-    return new Response(response.body, { status: response.status, headers });
+    return new Response(response.body, { status: response.status, headers, ...(response.webSocket ? { webSocket: response.webSocket } : {}) });
   } catch (error) {
     if (["/ai/authorize", "/ai/finish"].includes(url.pathname)) {
       const page = html(`<h2>Connection not completed</h2><p class="ai-lead">${escapeHtml(error instanceof ApiError ? error.message : "This sign in request is no longer available.")}</p><p>Start a new connection from your AI app, then use its new code in Studio.</p><a class="ai-continue" href="/guide">Open the plugin guide</a>`);

@@ -1,0 +1,10 @@
+ALTER TABLE uploads ADD COLUMN processing_until INTEGER;
+ALTER TABLE uploads ADD COLUMN processing_token TEXT;
+ALTER TABLE uploads ADD COLUMN cleanup_after INTEGER;
+ALTER TABLE uploads ADD COLUMN review_delivery TEXT;
+ALTER TABLE uploads ADD COLUMN reserved INTEGER NOT NULL DEFAULT 1;
+UPDATE uploads SET reserved = 0 WHERE status NOT IN ('pending', 'complete');
+CREATE INDEX uploads_admission ON uploads(user_id, status);
+CREATE INDEX uploads_cleanup ON uploads(cleanup_after, expires_at);
+ALTER TABLE submissions ADD COLUMN delivery_id TEXT;
+ALTER TABLE submissions ADD COLUMN attempt_token TEXT;

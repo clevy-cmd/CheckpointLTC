@@ -26,7 +26,7 @@ export async function notificationsPayload(env: Env, caller: Caller) {
   const rows = await env.DB.prepare(
     `SELECT n.id, n.list_id, n.item_id, n.actor_id, n.kind, n.data, n.created_at, n.read_at, l.title AS list_title
        FROM notifications n JOIN lists l ON l.id = n.list_id
-      WHERE n.user_id = ?1 AND l.deleted_at IS NULL AND n.deleted_at IS NULL AND n.created_at > ?2
+      WHERE n.user_id = ?1 AND l.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM list_removals r WHERE r.list_id = l.id AND r.user_id = ?1) AND n.deleted_at IS NULL AND n.created_at > ?2
         AND (?4 IS NULL OR l.id IN (SELECT value FROM json_each(?4)))
       ORDER BY n.id DESC LIMIT ?3`,
   )

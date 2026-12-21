@@ -98,7 +98,9 @@ async function onListAlready(env: Env, access: Access, targets: number[]): Promi
   )
     .bind(access.list.id, JSON.stringify(others))
     .all<{ user_id: number }>();
-  for (const row of rows.results) ok.add(row.user_id);
+  const removed = await env.DB.prepare("SELECT user_id FROM list_removals WHERE list_id = ?").bind(access.list.id).all<{ user_id: number }>();
+  const blocked = new Set(removed.results.map((row) => row.user_id));
+  for (const row of rows.results) if (!blocked.has(row.user_id)) ok.add(row.user_id);
   return ok;
 }
 
@@ -176,7 +178,7 @@ export async function addItem(request: Request, env: Env, caller: Caller, listId
       .first<{ item_id: string }>();
     if (!row) return null;
     const item = await env.DB.prepare("SELECT * FROM items WHERE id = ? AND list_id = ?").bind(row.item_id, listId).first<ItemRow>();
-    if (!item) return null;
+    if (!item) throw new ApiError("conflict", "That earlier creation cannot be replayed because its task was deleted or belongs to a different list. Your draft has not been recreated.");
     return json({ item: itemJson(item), deleted: item.deleted_at !== null, repeated: true });
   };
   const earlier = await sentBefore();
@@ -269,14 +271,16 @@ export async function updateItem(request: Request, env: Env, caller: Caller, ite
     if (before !== after) changes[key] = { from: readStored(key, before), to: fields[key] };
   }
   const textual = fields.text !== undefined || fields.notes !== undefined;
-  const expected = textual && body.version !== undefined ? v.positiveInt(body.version, "version") : null;
+  // Check the version for every patch, including changes without text.
+  // Otherwise undo and notifications could record the wrong previous value.
+  const expected = textual && body.version !== undefined ? v.positiveInt(body.version, "version") : existing.version;
 
   const now = Date.now();
   const sets = keys.map((key, index) => `${columnFor[key]} = ?${index + 6}`);
   const update = env.DB.prepare(
-    `UPDATE items SET done = ?1, version = version + 1, updated_by = ?2, updated_at = ?3 ${sets.length ? ", " + sets.join(", ") : ""}
+    `UPDATE items SET done = CASE WHEN ?1 IS NULL THEN done ELSE ?1 END, version = version + 1, updated_by = ?2, updated_at = ?3 ${sets.length ? ", " + sets.join(", ") : ""}
       WHERE id = ?4 AND deleted_at IS NULL AND (?5 IS NULL OR version = ?5)`,
-  ).bind(done ? 1 : 0, caller.userId, now, itemId, expected, ...keys.map((key) => stored(key, fields[key])));
+  ).bind(hasDone ? (done ? 1 : 0) : null, caller.userId, now, itemId, expected, ...keys.map((key) => stored(key, fields[key])));
   const bump = env.DB.prepare("UPDATE lists SET revision = revision + 1, updated_at = ?1 WHERE id = ?2 AND changes() > 0").bind(
     now,
     existing.list_id,
@@ -294,7 +298,7 @@ export async function updateItem(request: Request, env: Env, caller: Caller, ite
       }),
     );
   }
-  if (done !== (existing.done === 1)) {
+  if (hasDone && done !== (existing.done === 1)) {
     log.push(
       activityInsert(env, {
         listId: existing.list_id,
@@ -306,7 +310,10 @@ export async function updateItem(request: Request, env: Env, caller: Caller, ite
       }),
     );
   }
-  const statements = [update, bump, ...log, activityPrune(env, existing.list_id)];
+  const guardId = newId();
+  const statements = [update,
+    env.DB.prepare("INSERT INTO mutation_guards(id,ok) VALUES(?,CASE WHEN changes() = 1 THEN 1 ELSE 0 END)").bind(guardId),
+    bump, ...log, activityPrune(env, existing.list_id)];
   if (changes.assigneeIds && fields.assigneeIds) {
     const before = new Set(assigneesOf(existing));
     for (const person of fields.assigneeIds) {
@@ -317,7 +324,15 @@ export async function updateItem(request: Request, env: Env, caller: Caller, ite
       }
     }
   }
-  const [result] = await env.DB.batch(statements);
+  statements.push(env.DB.prepare("DELETE FROM mutation_guards WHERE id = ?").bind(guardId));
+  let result: D1Result;
+  try {
+    [result] = await env.DB.batch(statements);
+  } catch (error) {
+    if (!String(error).includes("mutation_allowed")) throw error;
+    const current = await loadItem(env, itemId);
+    return json({ error: { code: "conflict", message: "Someone else changed this task first." }, item: itemJson(current) }, 409);
+  }
 
   if (result.meta.changes === 0) {
     const current = await loadItem(env, itemId);
@@ -363,16 +378,22 @@ export async function moveItem(request: Request, env: Env, caller: Caller, itemI
       .bind(existing.list_id)
       .run();
     position = await target();
+    existing.position = (await loadItem(env, itemId)).position;
   }
 
+  const guard = newId();
   await env.DB.batch([
-    env.DB.prepare("UPDATE items SET position = ?, section = ?, updated_by = ?, updated_at = ? WHERE id = ?").bind(
+    env.DB.prepare("UPDATE items SET position = ?, section = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND version = ? AND position IS ? AND section IS ?").bind(
       position,
       section,
       caller.userId,
       Date.now(),
       itemId,
+      existing.version,
+      existing.position,
+      existing.section,
     ),
+    env.DB.prepare("INSERT INTO mutation_guards(id,ok) VALUES(?,CASE WHEN changes() = 1 THEN 1 ELSE 0 END)").bind(guard),
     bumpRevision(env, existing.list_id),
     ...recordActivity(env, {
       listId: existing.list_id,
@@ -381,6 +402,7 @@ export async function moveItem(request: Request, env: Env, caller: Caller, itemI
       itemId,
       data: { text: existing.text, from: { position: existing.position, section: existing.section }, to: { position, section } },
     }),
+    env.DB.prepare("DELETE FROM mutation_guards WHERE id = ?").bind(guard),
   ]);
   return json({ item: itemJson(await loadItem(env, itemId)) });
 }
@@ -388,12 +410,15 @@ export async function moveItem(request: Request, env: Env, caller: Caller, itemI
 export async function deleteItem(_request: Request, env: Env, caller: Caller, itemId: string): Promise<Response> {
   const existing = await loadItem(env, itemId);
   await hidden(() => requireWritable(env, existing.list_id, caller.userId, "editor"));
+  const guard = newId();
   await env.DB.batch([
-    env.DB.prepare("UPDATE items SET deleted_at = ?, updated_by = ? WHERE id = ? AND deleted_at IS NULL").bind(
+    env.DB.prepare("UPDATE items SET deleted_at = ?, version = version + 1, updated_by = ? WHERE id = ? AND deleted_at IS NULL AND version = ?").bind(
       Date.now(),
       caller.userId,
       itemId,
+      existing.version,
     ),
+    env.DB.prepare("INSERT INTO mutation_guards(id,ok) VALUES(?,CASE WHEN changes() = 1 THEN 1 ELSE 0 END)").bind(guard),
     bumpRevision(env, existing.list_id),
     ...recordActivity(env, {
       listId: existing.list_id,
@@ -402,8 +427,10 @@ export async function deleteItem(_request: Request, env: Env, caller: Caller, it
       itemId,
       data: { text: existing.text, done: existing.done === 1 },
     }),
+    env.DB.prepare("DELETE FROM mutation_guards WHERE id = ?").bind(guard),
   ]);
-  return json({ deleted: true, restorableUntil: Date.now() + limits.trashMs });
+  const revision = await env.DB.prepare("SELECT revision FROM lists WHERE id = ?").bind(existing.list_id).first<{ revision: number }>();
+  return json({ deleted: true, listId: existing.list_id, revision: revision?.revision, restorableUntil: Date.now() + limits.trashMs });
 }
 
 export async function restoreItem(_request: Request, env: Env, caller: Caller, itemId: string): Promise<Response> {
@@ -413,14 +440,19 @@ export async function restoreItem(_request: Request, env: Env, caller: Caller, i
   if (access.list.item_count >= limits.itemsPerList) {
     throw new ApiError("limit_reached", `A list can hold up to ${limits.itemsPerList} tasks.`);
   }
+  const guard = newId();
   await env.DB.batch([
-    env.DB.prepare("UPDATE items SET deleted_at = NULL, updated_by = ?, updated_at = ? WHERE id = ?").bind(
+    env.DB.prepare("UPDATE items SET deleted_at = NULL, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ? AND deleted_at IS ? AND version = ?").bind(
       caller.userId,
       Date.now(),
       itemId,
+      existing.deleted_at,
+      existing.version,
     ),
+    env.DB.prepare("INSERT INTO mutation_guards(id,ok) VALUES(?,CASE WHEN changes() = 1 THEN 1 ELSE 0 END)").bind(guard),
     bumpRevision(env, existing.list_id),
     ...recordActivity(env, { listId: existing.list_id, actorId: caller.userId, kind: "item.restored", itemId, data: { text: existing.text } }),
+    env.DB.prepare("DELETE FROM mutation_guards WHERE id = ?").bind(guard),
   ]);
   return json({ item: itemJson(await loadItem(env, itemId)) });
 }
@@ -431,7 +463,7 @@ export async function myTasks(request: Request, env: Env, caller: Caller): Promi
   const rows = await env.DB.prepare(
     `SELECT i.*, l.title AS list_title FROM item_assignees ia
        JOIN items i ON i.id = ia.item_id JOIN lists l ON l.id = i.list_id
-      WHERE ia.user_id = ?1 AND i.deleted_at IS NULL AND l.deleted_at IS NULL
+      WHERE ia.user_id = ?1 AND i.deleted_at IS NULL AND l.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM list_removals r WHERE r.list_id = l.id AND r.user_id = ?1)
         AND (?3 IS NULL OR l.id IN (SELECT value FROM json_each(?3)))
       ORDER BY i.done ASC, COALESCE(i.due_at, 9e15) ASC, i.priority DESC, i.updated_at DESC, i.id ASC LIMIT ?2 OFFSET ?4`,
   )
@@ -451,20 +483,45 @@ export async function search(request: Request, env: Env, caller: Caller): Promis
   const priority = params.get("priority");
   if (q.length < 2 && !label && !assignee) throw new ApiError("bad_request", "Type at least 2 characters to search.");
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  let cursor: { updatedAt: number; id: string } | null = null;
+  const encodedCursor = params.get("cursor");
+  if (encodedCursor) {
+    try {
+      if (encodedCursor.length > 300 || offset !== 0) throw new Error("Invalid cursor");
+      const value = JSON.parse(atob(encodedCursor.replace(/-/g, "+").replace(/_/g, "/")));
+      if (!value || typeof value.id !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(value.id)) throw new Error("Invalid cursor");
+      cursor = { updatedAt: v.positiveInt(value.updatedAt, "cursor"), id: value.id };
+    } catch {
+      throw new ApiError("bad_request", "The search cursor is invalid. Start a new search.");
+    }
+  }
   const rows = await env.DB.prepare(
-    `SELECT i.*, l.title AS list_title FROM items i JOIN lists l ON l.id = i.list_id
-      WHERE i.deleted_at IS NULL AND l.deleted_at IS NULL
-        AND (l.owner_id = ?1
-          OR EXISTS (SELECT 1 FROM members m WHERE m.list_id = l.id AND m.user_id = ?1)
-          OR EXISTS (SELECT 1 FROM assignments a WHERE a.list_id = l.id AND a.user_id = ?1)
-          OR EXISTS (SELECT 1 FROM visits vi WHERE vi.list_id = l.id AND vi.user_id = ?1)
-          OR EXISTS (SELECT 1 FROM item_assignees ia WHERE ia.item_id = i.id AND ia.user_id = ?1))
-        AND (?2 = '%%' OR i.text LIKE ?2 ESCAPE '\\' OR i.notes LIKE ?2 ESCAPE '\\')
+    `WITH list_grants AS MATERIALIZED (
+       SELECT id FROM lists WHERE owner_id = ?1
+       UNION SELECT list_id FROM members WHERE user_id = ?1
+       UNION SELECT list_id FROM assignments WHERE user_id = ?1
+       UNION SELECT list_id FROM visits WHERE user_id = ?1
+     ), full_lists AS MATERIALIZED (
+       SELECT l.id FROM list_grants g JOIN lists l ON l.id = g.id
+       WHERE l.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM list_removals r WHERE r.list_id = l.id AND r.user_id = ?1)
+         AND (?7 IS NULL OR l.id IN (SELECT value FROM json_each(?7)))
+     ), candidates AS MATERIALIZED (
+       SELECT i.id FROM full_lists f CROSS JOIN items i
+       WHERE i.list_id = f.id AND i.deleted_at IS NULL
+       UNION
+       SELECT ia.item_id FROM item_assignees ia JOIN items i ON i.id = ia.item_id JOIN lists l ON l.id = ia.list_id
+       WHERE ia.user_id = ?1 AND i.deleted_at IS NULL AND l.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM list_removals r WHERE r.list_id = l.id AND r.user_id = ?1)
+         AND (?7 IS NULL OR l.id IN (SELECT value FROM json_each(?7)))
+     )
+     SELECT i.*, l.title AS list_title FROM candidates c JOIN items i ON i.id = c.id JOIN lists l ON l.id = i.list_id
+      WHERE (?2 = '%%' OR i.text LIKE ?2 ESCAPE '\\' OR i.notes LIKE ?2 ESCAPE '\\')
         AND (?3 IS NULL OR i.label = ?3)
         AND (?4 IS NULL OR i.done = ?4)
         AND (?5 IS NULL OR EXISTS (SELECT 1 FROM item_assignees ib WHERE ib.item_id = i.id AND ib.user_id = ?5))
-        AND (?7 IS NULL OR l.id IN (SELECT value FROM json_each(?7)))
         AND (?9 IS NULL OR i.priority = ?9)
+        AND (?10 IS NULL OR i.updated_at < ?10 OR (i.updated_at = ?10 AND i.id > ?11))
       ORDER BY i.updated_at DESC, i.id ASC LIMIT ?6 OFFSET ?8`,
   )
     .bind(
@@ -473,13 +530,24 @@ export async function search(request: Request, env: Env, caller: Caller): Promis
       label ? v.oneOf(label, "label", labels) : null,
       filterDone === "true" ? 1 : filterDone === "false" ? 0 : null,
       assignee === "me" ? caller.userId : assignee ? v.userId(assignee, "assignee") : null,
-      limits.searchMaxResults,
+      limits.searchMaxResults + 1,
       caller.listScope ?? null,
       offset,
       priority === null ? null : Number(v.oneOf(priority, "priority", ["0", "1", "2", "3"])),
+      cursor?.updatedAt ?? null,
+      cursor?.id ?? null,
     )
     .all<ItemRow & { list_title: string }>();
-  return json({ items: rows.results.map((r) => ({ ...itemJson(r), listTitle: r.list_title })) });
+  const mayHaveMore = rows.results.length > limits.searchMaxResults;
+  const page = rows.results.slice(0, limits.searchMaxResults);
+  const last = page.at(-1);
+  const nextCursor = mayHaveMore && last ? btoa(JSON.stringify({ updatedAt: last.updated_at, id: last.id }))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") : null;
+  return json({
+    items: page.map((r) => ({ ...itemJson(r), listTitle: r.list_title })),
+    resultLimit: limits.searchMaxResults, mayHaveMore, nextCursor,
+    nextOffset: mayHaveMore && !cursor ? offset + limits.searchMaxResults : null,
+  });
 }
 
 export async function requireItemAccess(env: Env, itemId: string, userId: number, minimum: "viewer" | "editor") {
@@ -502,7 +570,7 @@ export async function splitItem(request: Request, env: Env, caller: Caller, item
   if (access.list.item_count + added > limits.itemsPerList) {
     throw new ApiError("limit_reached", `A list can hold up to ${limits.itemsPerList} tasks.`);
   }
-  const expected = body.version === undefined ? null : v.positiveInt(body.version, "version");
+  const expected = body.version === undefined ? existing.version : v.positiveInt(body.version, "version");
   const listId = existing.list_id;
 
   const nextPosition = async (from: number): Promise<number | null> => {
@@ -528,11 +596,13 @@ export async function splitItem(request: Request, env: Env, caller: Caller, item
 
   const now = Date.now();
   const ids = parts.slice(1).map(() => newId());
+  const guard = newId();
   const statements: D1PreparedStatement[] = [
     env.DB.prepare(
       `UPDATE items SET text = ?1, version = version + 1, updated_by = ?2, updated_at = ?3
         WHERE id = ?4 AND deleted_at IS NULL AND (?5 IS NULL OR version = ?5)`,
     ).bind(parts[0], caller.userId, now, itemId, expected),
+    env.DB.prepare("INSERT INTO mutation_guards(id,ok) VALUES(?,CASE WHEN changes() = 1 THEN 1 ELSE 0 END)").bind(guard),
   ];
   ids.forEach((id, index) => {
     statements.push(
@@ -578,8 +648,16 @@ export async function splitItem(request: Request, env: Env, caller: Caller, item
       onlyIfChanged: true,
     }),
     activityPrune(env, listId),
+    env.DB.prepare("DELETE FROM mutation_guards WHERE id = ?").bind(guard),
   );
-  const [result] = await env.DB.batch(statements);
+  let result: D1Result;
+  try {
+    [result] = await env.DB.batch(statements);
+  } catch (error) {
+    if (!String(error).includes("mutation_allowed")) throw error;
+    const current = await loadItem(env, itemId);
+    return json({ error: { code: "conflict", message: "Someone else changed this task first." }, item: itemJson(current) }, 409);
+  }
   if (result.meta.changes === 0) {
     const current = await loadItem(env, itemId);
     return json({ error: { code: "conflict", message: "Someone else changed this task first." }, item: itemJson(current) }, 409);

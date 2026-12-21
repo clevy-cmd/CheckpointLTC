@@ -1,11 +1,14 @@
 --!strict
 
 local Auth = require(script.Parent.Parent.Api.Auth)
-local Base64 = require(script.Parent.Parent.Core.Base64)
 local Client = require(script.Parent.Parent.Api.Client)
 local Config = require(script.Parent.Parent.Config)
 local Debounce = require(script.Parent.Parent.Core.Debounce)
+local Deletions = require(script.Parent.Deletions)
 local Offline = require(script.Parent.Offline)
+local Preferences = require(script.Parent.Preferences)
+local PendingRequests = require(script.Parent.PendingRequests)
+local RequestRunner = require(script.Parent.RequestRunner)
 local Signal = require(script.Parent.Parent.Core.Signal)
 local Store = require(script.Parent.Store)
 local Time = require(script.Parent.Parent.Core.Time)
@@ -23,9 +26,75 @@ Actions.toasted = Signal.new() :: Signal.Signal<ToastKind, string, ToastAction?>
 Actions.contentChanged = Signal.new() :: Signal.Signal<>
 
 local alive = true
-local tempCounter = 0
+-- Remember the account now. If this runs after a new login, do not send
+-- the old click as the new account.
+local function captureContext(): () -> boolean
+	local epoch = Client.generation()
+	return function()
+		return alive and epoch == Client.generation()
+	end
+end
+
+local function resultCurrent(result: Result): boolean
+	return alive and Client.isResultCurrent(result)
+end
+
+local function runCurrent(key: string, work: () -> (), cooldown: number?): boolean
+	local current = captureContext()
+	return Debounce.run(key, function()
+		if current() then
+			work()
+		end
+	end, cooldown)
+end
+
+local function spawnCurrent(work: (...any) -> (), ...: any)
+	local current, args = captureContext(), table.pack(...)
+	return task.spawn(function()
+		if current() then
+			work(table.unpack(args, 1, args.n))
+		end
+	end)
+end
+
+local function delayCurrent(seconds: number, work: () -> ())
+	local current = captureContext()
+	return task.delay(seconds, function()
+		if current() then
+			work()
+		end
+	end)
+end
+local HttpService = game:GetService("HttpService")
 local pendingItems: { [string]: boolean } = {}
-local deletedItems: { [string]: boolean } = {}
+local doneBefore: { [string]: boolean } = {}
+local doneSerial: { [string]: number } = {}
+local assignBefore: { [string]: { number } } = {}
+local assignSerial: { [string]: number } = {}
+local autoBefore: { [string]: { number } } = {}
+local autoSerial: { [string]: number } = {}
+local deletions = Deletions.new()
+local navigation = 0
+local observedList = Store.get().listId
+local navigationConnection = Store.changed:connect(function(state)
+	if state.listId ~= observedList then
+		observedList = state.listId
+		navigation += 1
+	end
+end)
+local readSequence = 0
+local appliedReads: { [string]: number } = {}
+local function nextRead(): number
+	readSequence += 1
+	return readSequence
+end
+local function acceptRead(key: string, sequence: number): boolean
+	if sequence < (appliedReads[key] or 0) then
+		return false
+	end
+	appliedReads[key] = sequence
+	return true
+end
 
 function Actions.toast(kind: ToastKind, text: string, action: ToastAction?)
 	if alive then
@@ -42,6 +111,15 @@ local function errorCode(result: Result): string
 end
 
 local function signOutLocally(patch: { [string]: any }?)
+	Offline.pause()
+	table.clear(pendingItems)
+	table.clear(doneBefore)
+	table.clear(doneSerial)
+	table.clear(assignBefore)
+	table.clear(assignSerial)
+	table.clear(autoBefore)
+	table.clear(autoSerial)
+	Debounce.reset()
 	local userId = Store.get().userId
 	Auth.saveKey(userId, nil)
 	Client.setSession(userId, nil)
@@ -53,6 +131,8 @@ local function signOutLocally(patch: { [string]: any }?)
 		view = "empty",
 		drawerItemId = nil,
 		me = nil,
+		pendingRequests = 0,
+		requestStorageWarning = false,
 	}
 	for key, value in patch or {} do
 		reset[key] = value
@@ -62,6 +142,9 @@ local function signOutLocally(patch: { [string]: any }?)
 end
 
 local function handleCommonFailure(result: Result): boolean
+	if not resultCurrent(result) then
+		return true
+	end
 	local code = errorCode(result)
 	if code == "unauthorized" then
 		signOutLocally()
@@ -131,8 +214,11 @@ function Actions.resolveNames(ids: { number })
 	if #missing == 0 then
 		return
 	end
-	task.spawn(function()
+	spawnCurrent(function()
 		local result = Client.usersByIds(missing)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			rememberPeople(result.data.users)
 		end
@@ -191,6 +277,9 @@ local function patchItem(listId: string, itemId: string, change: (Item) -> Item?
 	end
 	local updated = change(table.clone(detail.items[index]))
 	if updated then
+		if updated.version < detail.items[index].version then
+			return
+		end
 		detail.items[index] = updated
 	else
 		table.remove(detail.items, index)
@@ -206,18 +295,18 @@ end
 
 local function mergeDetail(incoming: Detail): Detail
 	local current = Store.get().detail
-	if not current or current.list.id ~= incoming.list.id then
-		return incoming
+	if current and current.list.id ~= incoming.list.id then
+		current = nil
 	end
 	local merged = table.clone(incoming)
 	merged.items = {}
 	for _, item in incoming.items do
-		if not deletedItems[item.id] then
-			local localIndex = if pendingItems[item.id] then findItemIndex(current, item.id) else nil
-			table.insert(merged.items, if localIndex then current.items[localIndex] else item)
+		if not deletions.hidden(item.id, incoming.list.id, Client.generation()) then
+			local localIndex = if current and pendingItems[item.id] then findItemIndex(current, item.id) else nil
+			table.insert(merged.items, if current and localIndex then current.items[localIndex] else item)
 		end
 	end
-	for _, item in current.items do
+	for _, item in if current then current.items else {} do
 		if string.sub(item.id, 1, 5) == "temp:" then
 			table.insert(merged.items, item)
 		end
@@ -242,9 +331,24 @@ local function syncOpenComments()
 	end
 end
 
-local function applyDetail(data: any)
-	if type(data) ~= "table" or not data.list then
-		return
+local function applyDetail(data: any, readStarted: number?): boolean
+	if type(data) ~= "table" or type(data.list) ~= "table" or Store.get().listId ~= data.list.id then
+		return false
+	end
+	local current = Store.get().detail
+	if
+		current
+		and current.list.id == data.list.id
+		and type(data.revision) == "number"
+		and data.revision < (current.revision or 0)
+	then
+		return false
+	end
+	if
+		type(data.revision) ~= "number"
+		or not deletions.observe(data.list.id, data.revision, Client.generation(), readStarted)
+	then
+		return false
 	end
 	local detail = Offline.overlay(mergeDetail(data :: Detail)) :: Detail
 	sortItems(detail.items)
@@ -261,12 +365,20 @@ local function applyDetail(data: any)
 	Store.clear("detailError")
 	redraw()
 	syncOpenComments()
+	return true
 end
 
-local function applyDelta(data: any)
+local function applyDelta(data: any, readStarted: number?)
 	local state = Store.get()
 	local detail = state.detail
 	if not detail then
+		return
+	end
+	if
+		type(data.revision) ~= "number"
+		or data.revision < (detail.revision or 0)
+		or not deletions.observe(detail.list.id, data.revision, Client.generation(), readStarted)
+	then
 		return
 	end
 	local copy = cloneDetail(detail)
@@ -282,7 +394,7 @@ local function applyDelta(data: any)
 		end
 	end
 	for _, item in data.items or {} do
-		if not pendingItems[item.id] and not deletedItems[item.id] then
+		if not pendingItems[item.id] and not deletions.hidden(item.id, detail.list.id, Client.generation()) then
 			local index = findItemIndex(copy, item.id)
 			if index then
 				copy.items[index] = item
@@ -322,7 +434,10 @@ local function applyPresence(listId: string, people: any)
 	redraw()
 end
 
-local function applyNotifications(data: any)
+local function applyNotifications(data: any, sequence: number)
+	if not acceptRead("notifications", sequence) then
+		return
+	end
 	Store.set({ notifications = { list = data.notifications, unread = data.unread } })
 	local ids = {}
 	for _, n in data.notifications do
@@ -332,16 +447,20 @@ local function applyNotifications(data: any)
 end
 
 local function markSeen(listId: string, revision: number)
-	task.spawn(function()
+	spawnCurrent(function()
 		Client.markSeen(listId, revision)
 	end)
 end
 
 function Actions.loadMe()
-	Debounce.run("loadMe", function()
+	runCurrent("loadMe", function()
 		local result = Client.me()
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Store.set({ me = result.data, environment = result.data.environment or "production" })
+			Actions.refreshSavedRequests()
 			if result.data.uploadWarningAccepted ~= nil then
 				local prefs = table.clone(Store.get().prefs)
 				prefs.uploadWarningAccepted = result.data.uploadWarningAccepted
@@ -351,94 +470,61 @@ function Actions.loadMe()
 	end, 0)
 end
 
+local preferences = Preferences.new({
+	changed = changed,
+	failed = fail,
+	warning = function(message: string)
+		Actions.toast("warning", message)
+	end,
+})
+
+local pendingRequests = PendingRequests.new({
+	changed = function(count: number, storageWarning: boolean)
+		local state = Store.get()
+		if state.pendingRequests ~= count or state.requestStorageWarning ~= storageWarning then
+			Store.set({ pendingRequests = count, requestStorageWarning = storageWarning })
+		end
+	end,
+})
+local requestRunner = RequestRunner.new(pendingRequests)
+local lastRequestScan = 0
+
+function Actions.refreshSavedRequests(force: boolean?)
+	if Store.get().phase ~= "ready" or not force and os.clock() - lastRequestScan < 60 then
+		return
+	end
+	lastRequestScan = os.clock()
+	pendingRequests.load()
+end
+
+function Actions.savedRequests(): { any }
+	return pendingRequests.list()
+end
+
+function Actions.dismissSavedRequest(entry: any)
+	if pendingRequests.dismiss(entry) then
+		requestRunner.forget(entry.id)
+		Actions.toast("info", "Dismissed on this computer. This does not cancel work already accepted by the server.")
+	end
+end
+
+function Actions.supplySavedRequestFile(entry: any, file: any): boolean
+	if entry.userId ~= Store.get().userId then
+		return false
+	end
+	local ok, problem = requestRunner.supplyFile(entry, file)
+	if not ok then
+		Actions.toast("warning", problem or "Choose the original file.")
+	end
+	return ok
+end
+
 function Actions.loadPreferences()
-	task.spawn(function()
-		local result = Client.preferences()
-		if result.ok and type(result.data.preferences) == "table" then
-			local prefs = table.clone(Store.defaultPrefs) :: { [string]: any }
-			for key, value in result.data.preferences do
-				prefs[key] = value
-			end
-			Store.set({ prefs = prefs })
-			changed()
-		end
-	end)
+	preferences.load()
 end
-
-local prefPending: { [string]: any } = {}
-local prefBefore: { [string]: { value: any } } = {}
-local prefSerial, prefBusy, prefDue = 0, false, false
-local prefWaiting = false
-
-local function flushPreferences()
-	if prefBusy then
-		prefDue = next(prefPending) ~= nil
-		return
-	end
-	if next(prefPending) == nil then
-		return
-	end
-	local patch = prefPending
-	prefPending = {}
-	prefBusy, prefDue = true, false
-	task.spawn(function()
-		local ok, result = pcall(Client.savePreferences, patch)
-		prefBusy = false
-		if ok and not result.ok and Offline.enabled() and Offline.unreachable(result) then
-			for key, value in patch do
-				if prefPending[key] == nil then
-					prefPending[key] = value
-				end
-			end
-			prefWaiting = true
-			return
-		end
-		local rollback = table.clone(Store.get().prefs)
-		for key in patch do
-			if prefPending[key] == nil then
-				local before = prefBefore[key]
-				prefBefore[key] = nil
-				if not (ok and result.ok) and before then
-					rollback[key] = before.value
-				end
-			end
-		end
-		if not (ok and result.ok) then
-			Store.set({ prefs = rollback })
-			changed()
-			if ok then
-				fail(result)
-			end
-		end
-		if prefDue then
-			flushPreferences()
-		end
-	end)
-end
-
-Client.reached:connect(function(reached: boolean)
-	if reached and prefWaiting and alive then
-		prefWaiting = false
-		flushPreferences()
-	end
-end)
 
 function Actions.setPreference(key: string, value: any)
-	local prefs = table.clone(Store.get().prefs)
-	if not prefBefore[key] then
-		prefBefore[key] = { value = prefs[key] }
-	end
-	prefs[key] = value
-	Store.set({ prefs = prefs })
-	changed()
-	prefPending[key] = if value == nil then Client.null else value
-	prefSerial += 1
-	local serial = prefSerial
-	task.delay(Config.interaction.debounceSeconds, function()
-		if prefSerial == serial then
-			flushPreferences()
-		end
-	end)
+	preferences.set(key, value)
 end
 
 local displayKey = "display"
@@ -530,12 +616,19 @@ function Actions.setFolded(keys: { string }, folded: boolean, default: boolean?)
 end
 
 function Actions.refreshHome(silent: boolean?)
-	Debounce.run("refreshHome", function()
+	runCurrent("refreshHome", function()
+		local sequence = nextRead()
 		local result = Client.home()
+		if not resultCurrent(result) then
+			return
+		end
 		if not alive then
 			return
 		end
 		if result.ok then
+			if not acceptRead("home", sequence) then
+				return
+			end
 			Store.clear("homeError")
 			Store.set({ home = result.data })
 			Offline.rememberHome(result.data)
@@ -558,6 +651,9 @@ end
 
 local function loadMeta()
 	local result = Client.meta()
+	if not resultCurrent(result) then
+		return
+	end
 	if not alive or not result.ok or type(result.data) ~= "table" then
 		return
 	end
@@ -627,9 +723,9 @@ local function startOffline(userId: number)
 		Actions.toast(
 			"warning",
 			if dropped == 1
-				then "1 change waited more than 7 days without a connection, so it was dropped."
+				then "1 older draft has been retained for recovery. It will not be sent automatically."
 				else string.format(
-					"%d changes waited more than 7 days without a connection, so they were dropped.",
+					"%d older drafts have been retained for recovery. They will not be sent automatically.",
 					dropped
 				)
 		)
@@ -638,7 +734,7 @@ end
 
 function Actions.syncNow()
 	if Offline.isDown() then
-		task.spawn(Client.meta)
+		spawnCurrent(Client.meta)
 	else
 		Offline.flush()
 	end
@@ -646,6 +742,18 @@ end
 
 function Actions.offlineConflicts(): { Offline.Conflict }
 	return Offline.conflictList()
+end
+
+function Actions.offlineDrafts(): { Offline.Entry }
+	return Offline.attentionList()
+end
+
+function Actions.retryOfflineDraft(entry: Offline.Entry)
+	Offline.retry(entry)
+end
+
+function Actions.retryOfflineSave()
+	Offline.retryStorage()
 end
 
 function Actions.resolveConflict(conflict: Offline.Conflict, keepMine: boolean)
@@ -664,8 +772,9 @@ end
 
 local function afterSignIn()
 	Store.set({ phase = "ready", needsPurchase = false })
+	Actions.refreshSavedRequests(true)
 	startOffline(Store.get().userId)
-	task.delay(1, Offline.flush)
+	delayCurrent(1, Offline.flush)
 	Actions.loadSeenDue()
 	Actions.loadPreferences()
 	Actions.loadMe()
@@ -698,7 +807,7 @@ function Actions.boot()
 	local userId = Auth.currentUserId()
 	Store.set({ userId = userId })
 	Actions.loadDisplay()
-	task.spawn(loadMeta)
+	spawnCurrent(loadMeta)
 	if userId <= 0 then
 		Store.set({ phase = "signedOut" })
 		return
@@ -715,7 +824,7 @@ end
 local loginAttempt = 0
 
 function Actions.startLogin()
-	Debounce.run("login", function()
+	runCurrent("login", function()
 		local userId = Auth.currentUserId()
 		Store.set({ userId = userId })
 		if userId <= 0 then
@@ -724,6 +833,9 @@ function Actions.startLogin()
 		end
 		if Config.quickLogin then
 			local result = Client.testRegister(userId)
+			if not resultCurrent(result) then
+				return
+			end
 			if result.ok then
 				Auth.saveKey(userId, result.data.key)
 				Client.setSession(userId, result.data.key)
@@ -735,6 +847,9 @@ function Actions.startLogin()
 		end
 		Store.set({ busyMessage = "Starting" })
 		local result = Client.loginStart(userId)
+		if not resultCurrent(result) then
+			return
+		end
 		if not alive then
 			return
 		end
@@ -753,10 +868,19 @@ function Actions.startLogin()
 				return
 			end
 			local poll = Client.loginPoll(data.code, data.pollToken)
-			if not alive or attempt ~= loginAttempt then
+			if not resultCurrent(poll) or attempt ~= loginAttempt then
 				return
 			end
 			if poll.ok and poll.data.status == "done" then
+				if poll.data.userId ~= userId then
+					Store.clear("login")
+					Store.set({ phase = "signedOut" })
+					Actions.toast(
+						"error",
+						"The sign-in response did not match this Roblox account. Start sign-in again."
+					)
+					return
+				end
 				Auth.saveKey(userId, poll.data.key)
 				Client.setSession(userId, poll.data.key)
 				Store.clear("login")
@@ -779,9 +903,15 @@ function Actions.cancelLogin()
 end
 
 function Actions.signOut()
-	Offline.discard()
-	task.spawn(function()
-		Client.signOutHere()
+	local epoch = Client.generation()
+	spawnCurrent(function()
+		if epoch ~= Client.generation() then
+			return
+		end
+		local result = Client.signOutHere()
+		if not resultCurrent(result) then
+			return
+		end
 		signOutLocally()
 		Actions.toast("info", "Signed out on this computer.")
 	end)
@@ -835,7 +965,11 @@ function Actions.setLabelFilter(label: string?)
 end
 
 function Actions.loadDetail(listId: string, quiet: boolean?)
-	Debounce.run("detail:" .. listId, function()
+	local startedNavigation = navigation
+	runCurrent("detail:" .. listId, function()
+		if startedNavigation ~= navigation then
+			return
+		end
 		if not quiet then
 			Store.set({ detailLoading = Store.get().detail == nil or (Store.get().detail :: any).list.id ~= listId })
 		end
@@ -844,8 +978,7 @@ function Actions.loadDetail(listId: string, quiet: boolean?)
 			if not cached then
 				return false
 			end
-			applyDetail(table.clone(cached))
-			return true
+			return applyDetail(table.clone(cached))
 		end
 		if Offline.enabled() and Offline.isDown() then
 			if not fromCache() then
@@ -856,7 +989,21 @@ function Actions.loadDetail(listId: string, quiet: boolean?)
 			end
 			return
 		end
+		local readStarted = deletions.readStarted(Client.generation())
 		local result = Client.getList(listId)
+		if not resultCurrent(result) then
+			return
+		end
+		if startedNavigation ~= navigation then
+			-- Switching A -> B -> A can reuse this read key. Release it and fetch
+			-- again, even if the old response said we no longer had access.
+			if Store.get().listId == listId then
+				delayCurrent(0, function()
+					Actions.loadDetail(listId, quiet)
+				end)
+			end
+			return
+		end
 		if not alive or Store.get().listId ~= listId then
 			return
 		end
@@ -864,7 +1011,7 @@ function Actions.loadDetail(listId: string, quiet: boolean?)
 			return
 		end
 		if result.ok then
-			applyDetail(result.data)
+			applyDetail(result.data, readStarted)
 			markSeen(listId, result.data.revision)
 		elseif result.error.code == "not_found" then
 			Store.set({ detailLoading = false, view = "empty" })
@@ -891,14 +1038,31 @@ function Actions.openList(listId: string)
 	changed()
 end
 
-local function applyChanges(listId: string, detail: Detail, data: any)
+local function applyChanges(listId: string, detail: Detail, data: any, readStarted: number?)
+	local current = Store.get().detail
+	if
+		Store.get().listId ~= listId
+		or not current
+		or current.list.id ~= listId
+		or type(data.revision) ~= "number"
+		or data.revision < (current.revision or 0)
+		or not deletions.observe(listId, data.revision, Client.generation(), readStarted)
+	then
+		return
+	end
 	if data.mode == "none" then
+		if
+			type(data.revision) ~= "number"
+			or not deletions.observe(listId, data.revision, Client.generation(), readStarted)
+		then
+			return
+		end
 		applyPresence(listId, data.presence)
 		return
 	elseif data.mode == "delta" then
-		applyDelta(data)
+		applyDelta(data, readStarted)
 	else
-		applyDetail(data)
+		applyDetail(data, readStarted)
 	end
 	if data.othersChanged == false then
 		return
@@ -912,15 +1076,20 @@ local function applyChanges(listId: string, detail: Detail, data: any)
 end
 
 function Actions.syncDetail()
+	local startedNavigation = navigation
 	local state = Store.get()
 	local detail = state.detail
 	local listId = state.listId
 	if not detail or not listId then
 		return
 	end
-	Debounce.run("sync:" .. listId, function()
+	runCurrent("sync:" .. listId, function()
+		local readStarted = deletions.readStarted(Client.generation())
 		local result = Client.changes(listId, detail.revision)
-		if not alive or Store.get().listId ~= listId then
+		if not resultCurrent(result) then
+			return
+		end
+		if startedNavigation ~= navigation or Store.get().listId ~= listId then
 			return
 		end
 		if not result.ok then
@@ -929,7 +1098,7 @@ function Actions.syncDetail()
 			end
 			return
 		end
-		applyChanges(listId, detail, result.data)
+		applyChanges(listId, detail, result.data, readStarted)
 	end, 0)
 end
 
@@ -950,7 +1119,9 @@ local function legacyRefresh(silent: boolean?, background: boolean?)
 end
 
 local function pollNow(silent: boolean?, options: RefreshOptions)
-	Debounce.run("poll", function()
+	runCurrent("poll", function()
+		local startedNavigation = navigation
+		local sequence = nextRead()
 		local state = Store.get()
 		local listId = if options.background then nil else state.listId
 		local detail = state.detail
@@ -964,7 +1135,11 @@ local function pollNow(silent: boolean?, options: RefreshOptions)
 			end
 			body.presence = options.presence
 		end
+		local readStarted = deletions.readStarted(Client.generation())
 		local result = Client.poll(body)
+		if not resultCurrent(result) then
+			return
+		end
 		if not alive then
 			return
 		end
@@ -988,13 +1163,21 @@ local function pollNow(silent: boolean?, options: RefreshOptions)
 			return
 		end
 		local data = result.data
-		Store.clear("homeError")
-		Store.set({ home = data.home })
-		Offline.rememberHome(data.home)
-		applyNotifications(data.notifications)
+		if acceptRead("home", sequence) then
+			Store.clear("homeError")
+			Store.set({ home = data.home })
+			Offline.rememberHome(data.home)
+		end
+		applyNotifications(data.notifications, sequence)
 		redraw()
 		local changes = data.changes
-		if not listId or not detail or type(changes) ~= "table" or Store.get().listId ~= listId then
+		if
+			startedNavigation ~= navigation
+			or not listId
+			or not detail
+			or type(changes) ~= "table"
+			or Store.get().listId ~= listId
+		then
 			return
 		end
 		if type(changes.error) == "table" then
@@ -1002,7 +1185,7 @@ local function pollNow(silent: boolean?, options: RefreshOptions)
 				Actions.loadDetail(listId, true)
 			end
 		else
-			applyChanges(listId, detail, changes)
+			applyChanges(listId, detail, changes, readStarted)
 		end
 	end, 0)
 end
@@ -1028,7 +1211,7 @@ function Actions.refresh(silent: boolean?, options: RefreshOptions?): boolean
 		elseif view == "inbox" then
 			Actions.loadReports()
 		end
-		task.delay(0.6, function()
+		delayCurrent(0.6, function()
 			Store.set({ refreshing = false })
 		end)
 	end
@@ -1111,8 +1294,7 @@ function Actions.addItem(text: string, fields: { [string]: any }?)
 		Actions.toast("error", string.format("Tasks can be up to %d characters.", maxLength))
 		return
 	end
-	tempCounter += 1
-	local tempId = "temp:" .. tempCounter
+	local tempId = "temp:" .. string.lower(HttpService:GenerateGUID(false):gsub("-", ""))
 	local last = detail.items[#detail.items]
 	local assignees = if fields and fields.assigneeIds then fields.assigneeIds else detail.list.autoAssignees or {}
 	local optimistic: Item = {
@@ -1154,8 +1336,11 @@ function Actions.addItem(text: string, fields: { [string]: any }?)
 	table.insert(copy.items, optimistic)
 	Store.set({ detail = counted(copy) })
 	changed()
-	task.spawn(function()
+	spawnCurrent(function()
 		local result = Client.addItem(listId, payload)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			patchItem(listId, tempId, function()
 				return result.data.item
@@ -1176,9 +1361,6 @@ function Actions.addItem(text: string, fields: { [string]: any }?)
 	end)
 	return tempId
 end
-
-local doneBefore: { [string]: boolean } = {}
-local doneSerial: { [string]: number } = {}
 
 function Actions.toggleDone(itemId: string)
 	local listId, detail = currentDetail()
@@ -1202,7 +1384,7 @@ function Actions.toggleDone(itemId: string)
 		return item
 	end)
 	changed()
-	task.delay(Config.interaction.debounceSeconds, function()
+	delayCurrent(Config.interaction.debounceSeconds, function()
 		if doneSerial[itemId] ~= serial then
 			return
 		end
@@ -1231,6 +1413,9 @@ function Actions.toggleDone(itemId: string)
 			return
 		end
 		local result = Client.updateItem(itemId, { done = target })
+		if not resultCurrent(result) then
+			return
+		end
 		if doneSerial[itemId] ~= serial then
 			if not result.ok then
 				fail(result)
@@ -1262,10 +1447,7 @@ function Actions.toggleDone(itemId: string)
 	end)
 end
 
-local assignBefore: { [string]: { number } } = {}
-local assignSerial: { [string]: number } = {}
-
-function Actions.updateItem(itemId: string, fields: { [string]: any }, message: string?)
+function Actions.updateItem(itemId: string, fields: { [string]: any }, message: string?, editorBase: Item?)
 	local listId, detail = currentDetail()
 	if not listId or not detail or not canQueue(itemId) then
 		return
@@ -1280,6 +1462,23 @@ function Actions.updateItem(itemId: string, fields: { [string]: any }, message: 
 		assignBefore[itemId] = nil
 	end
 	local payload = table.clone(fields)
+	if editorBase and (fields.text ~= nil or fields.notes ~= nil) then
+		for _, field in { "text", "notes" } do
+			if fields[field] ~= nil then
+				local base = (editorBase :: any)[field]
+				local current = (before :: any)[field]
+				local requested = if fields[field] == Client.null then nil else fields[field]
+				if (base or "") ~= (current or "") and (requested or "") ~= (current or "") then
+					Offline.keepConflict(listId, itemId, fields, editorBase :: any, before :: any)
+					Actions.toast(
+						"warning",
+						"Someone changed this text while you were editing. Your draft has been kept; choose which version to use."
+					)
+					return
+				end
+			end
+		end
+	end
 	if payload.text ~= nil or payload.notes ~= nil then
 		payload.version = before.version
 	end
@@ -1307,8 +1506,11 @@ function Actions.updateItem(itemId: string, fields: { [string]: any }, message: 
 		end
 		return
 	end
-	task.spawn(function()
+	spawnCurrent(function()
 		local result = Client.updateItem(itemId, payload)
+		if not resultCurrent(result) then
+			return
+		end
 		if
 			not result.ok
 			and Offline.enabled()
@@ -1319,6 +1521,12 @@ function Actions.updateItem(itemId: string, fields: { [string]: any }, message: 
 		end
 		pendingItems[itemId] = nil
 		if result.ok then
+			if editorBase and (result.data.item.version or 0) >= (editorBase.version or 0) then
+				for field in fields do
+					(editorBase :: any)[field] = result.data.item[field]
+				end
+				editorBase.version = result.data.item.version
+			end
 			patchItem(listId, itemId, function()
 				return result.data.item
 			end)
@@ -1326,10 +1534,11 @@ function Actions.updateItem(itemId: string, fields: { [string]: any }, message: 
 				Actions.toast("success", message)
 			end
 		elseif result.error.code == "conflict" and type(result.error.body) == "table" and result.error.body.item then
+			Offline.keepConflict(listId, itemId, fields, before :: any, result.error.body.item)
 			patchItem(listId, itemId, function()
 				return result.error.body.item
 			end)
-			Actions.toast("warning", "Someone else changed this task first. I loaded their version.")
+			Actions.toast("warning", "Someone else changed this task first. Your draft has been kept for comparison.")
 		else
 			patchItem(listId, itemId, function()
 				return before
@@ -1375,7 +1584,7 @@ function Actions.toggleAssignee(itemId: string, userId: number)
 		return item
 	end)
 	changed()
-	task.delay(Config.interaction.debounceSeconds, function()
+	delayCurrent(Config.interaction.debounceSeconds, function()
 		if assignSerial[itemId] ~= serial then
 			return
 		end
@@ -1397,6 +1606,9 @@ function Actions.toggleAssignee(itemId: string, userId: number)
 			return
 		end
 		local result = Client.updateItem(itemId, { assigneeIds = nextIds })
+		if not resultCurrent(result) then
+			return
+		end
 		if assignSerial[itemId] ~= serial then
 			if not result.ok then
 				fail(result)
@@ -1430,6 +1642,7 @@ function Actions.toggleAssignee(itemId: string, userId: number)
 end
 
 function Actions.splitItem(itemId: string, parts: { string })
+	local startedNavigation = navigation
 	local listId, detail = currentDetail()
 	if not listId or not detail or string.sub(itemId, 1, 5) == "temp:" then
 		return
@@ -1439,10 +1652,17 @@ function Actions.splitItem(itemId: string, parts: { string })
 		return
 	end
 	local version = detail.items[index].version
-	Debounce.run("split:" .. itemId, function()
+	runCurrent("split:" .. itemId, function()
 		local result = Client.splitItem(itemId, parts, version)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
-			applyDetail(result.data)
+			if startedNavigation == navigation then
+				applyDetail(result.data)
+			elseif Store.get().listId == listId then
+				Actions.loadDetail(listId, true)
+			end
 			Actions.toast("success", string.format("Split into %d tasks.", #parts), {
 				label = "Undo",
 				run = Actions.undo,
@@ -1491,7 +1711,7 @@ function Actions.deleteItem(itemId: string)
 		Actions.toast("warning", "Deleting needs a connection. Try again when you're back online.")
 		return
 	end
-	deletedItems[itemId] = true
+	local deletion = deletions.begin(itemId, listId, Client.generation())
 	patchItem(listId, itemId, function()
 		return nil
 	end)
@@ -1499,22 +1719,41 @@ function Actions.deleteItem(itemId: string)
 		Store.clear("drawerItemId")
 	end
 	changed()
-	task.spawn(function()
+	spawnCurrent(function()
+		if deletion.epoch ~= Client.generation() then
+			return
+		end
 		local result = Client.deleteItem(itemId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
+			deletions.acknowledge(deletion, result.data.revision, Client.generation())
 			Offline.forget(itemId)
+			Actions.loadDetail(listId, true)
 			Actions.toast("info", "Task moved to the trash.", {
 				label = "Undo",
 				run = function()
 					Actions.restoreItem(itemId)
 				end,
 			})
+		elseif Offline.unreachable(result) or result.error.status >= 500 then
+			deletions.acknowledge(deletion, nil, Client.generation())
+			Actions.loadDetail(listId, true)
+			Actions.toast(
+				"warning",
+				"The deletion could not be confirmed. I will check the current list when the connection returns."
+			)
 		else
-			deletedItems[itemId] = nil
+			if not deletions.reject(deletion, Client.generation()) then
+				return
+			end
 			local current = Store.get().detail
 			if current and Store.get().listId == listId then
 				local copy = cloneDetail(current)
-				table.insert(copy.items, removed)
+				if not findItemIndex(copy, itemId) then
+					table.insert(copy.items, removed)
+				end
 				sortItems(copy.items)
 				Store.set({ detail = counted(copy) })
 				changed()
@@ -1525,10 +1764,13 @@ function Actions.deleteItem(itemId: string)
 end
 
 function Actions.restoreItem(itemId: string)
-	task.spawn(function()
+	spawnCurrent(function()
 		local result = Client.restoreItem(itemId)
-		deletedItems[itemId] = nil
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
+			deletions.clear(itemId, Client.generation())
 			Actions.toast("success", "Task restored.")
 			local listId = Store.get().listId
 			if listId then
@@ -1591,8 +1833,11 @@ function Actions.moveItem(itemId: string, aboveId: string?, belowId: string?, se
 		pendingItems[itemId] = nil
 		return
 	end
-	task.spawn(function()
+	spawnCurrent(function()
 		local result = Client.moveItem(itemId, aboveId, belowId, section)
+		if not resultCurrent(result) then
+			return
+		end
 		if
 			not result.ok
 			and Offline.enabled()
@@ -1615,15 +1860,23 @@ function Actions.moveItem(itemId: string, aboveId: string?, belowId: string?, se
 end
 
 function Actions.undo()
+	local startedNavigation = navigation
 	local listId = Store.get().listId
 	if not listId then
 		Actions.toast("info", "Open a list first.")
 		return
 	end
-	Debounce.run("undo", function()
+	runCurrent("undo", function()
 		local result = Client.undo(listId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
-			applyDetail(result.data)
+			if startedNavigation == navigation then
+				applyDetail(result.data)
+			elseif Store.get().listId == listId then
+				Actions.loadDetail(listId, true)
+			end
 			Actions.toast("success", "Undid your last change.")
 		else
 			fail(result)
@@ -1631,8 +1884,19 @@ function Actions.undo()
 	end)
 end
 
-local function afterListResult(result: Result, message: string?)
+local function afterListResult(result: Result, message: string?, startedNavigation: number?)
+	if not resultCurrent(result) then
+		return
+	end
 	if result.ok and result.data.list then
+		if startedNavigation ~= nil and startedNavigation ~= navigation then
+			Actions.refreshHome(true)
+			Actions.loadMe()
+			if message then
+				Actions.toast("success", message)
+			end
+			return
+		end
 		Store.set({ listId = result.data.list.id, view = "list" })
 		Store.clear("detail", "drawerItemId")
 		applyDetail(result.data)
@@ -1647,36 +1911,108 @@ local function afterListResult(result: Result, message: string?)
 	end
 end
 
+local function runListRequest(entry: any, message: string)
+	local epoch = Client.generation()
+	local startedNavigation = navigation
+	local result = requestRunner.run(entry)
+	if alive and epoch == Client.generation() then
+		afterListResult(result, message, startedNavigation)
+	end
+end
+
+function Actions.recoverSavedRequest(entry: any, done: ((Result) -> ())?)
+	local epoch = Client.generation()
+	runCurrent("savedRequest:" .. entry.id, function()
+		if not alive or epoch ~= Client.generation() then
+			return
+		end
+		local result = requestRunner.run(entry)
+		if not alive or epoch ~= Client.generation() then
+			return
+		end
+		if result.ok and result.data.list then
+			afterListResult(result, "Recovered the original request.")
+		elseif result.ok and result.data.sent == true then
+			Actions.toast("success", result.data.message or "The report was sent.")
+			Actions.loadMe()
+		elseif result.ok then
+			Actions.toast("warning", result.data.message or "This request is awaiting confirmation.")
+		elseif result.error.code ~= "needs_file" then
+			fail(result)
+		end
+		if done then
+			done(result)
+		end
+	end, 0)
+end
+
 function Actions.createList(title: string?, template: string?)
-	Debounce.run("createList", function()
-		afterListResult(Client.createList(title, template), "List created.")
+	local epoch = Client.generation()
+	runCurrent("createList", function()
+		if epoch ~= Client.generation() then
+			return
+		end
+		local entry, problem = requestRunner.create(title, template)
+		if entry then
+			runListRequest(entry, "List created.")
+		else
+			Actions.toast("warning", problem or "Review your saved requests.")
+		end
 	end)
 end
 
 function Actions.joinByCode(code: string)
-	Debounce.run("joinByCode", function()
+	local epoch = Client.generation()
+	runCurrent("joinByCode", function()
+		if epoch ~= Client.generation() then
+			return
+		end
 		afterListResult(Client.openByCode(code), "List opened.")
 	end)
 end
 
 function Actions.duplicateList(listId: string)
-	Debounce.run("duplicate", function()
-		afterListResult(Client.duplicateList(listId), "Copy made. It is yours now.")
+	local epoch = Client.generation()
+	runCurrent("duplicate", function()
+		if epoch ~= Client.generation() then
+			return
+		end
+		local entry, problem = requestRunner.duplicate(listId)
+		if entry then
+			runListRequest(entry, "Copy made. It is yours now.")
+		else
+			Actions.toast("warning", problem or "Review your saved requests.")
+		end
 	end)
 end
 
 function Actions.importList(format: string, content: string)
-	Debounce.run("import", function()
-		afterListResult(Client.importList(format, content), "List imported.")
+	local epoch = Client.generation()
+	runCurrent("import", function()
+		if epoch ~= Client.generation() then
+			return
+		end
+		local entry, problem = requestRunner.import(format, content)
+		if entry then
+			runListRequest(entry, "List imported.")
+		else
+			Actions.toast("warning", problem or "Review your saved requests.")
+		end
 	end)
 end
 
 function Actions.updateList(listId: string, patch: { [string]: any }, message: string?)
-	Debounce.run("updateList:" .. listId, function()
+	local startedNavigation = navigation
+	runCurrent("updateList:" .. listId, function()
 		local result = Client.updateList(listId, patch)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
-			if Store.get().listId == listId then
+			if Store.get().listId == listId and startedNavigation == navigation then
 				applyDetail(result.data)
+			elseif Store.get().listId == listId then
+				Actions.loadDetail(listId, true)
 			end
 			Actions.refreshHome(true)
 			if message then
@@ -1687,9 +2023,6 @@ function Actions.updateList(listId: string, patch: { [string]: any }, message: s
 		end
 	end)
 end
-
-local autoBefore: { [string]: { number } } = {}
-local autoSerial: { [string]: number } = {}
 
 local function setLocalAutoAssignees(listId: string, ids: { number })
 	local detail = Store.get().detail
@@ -1704,6 +2037,7 @@ local function setLocalAutoAssignees(listId: string, ids: { number })
 end
 
 function Actions.setAutoAssignees(listId: string, ids: { number })
+	local startedNavigation = navigation
 	local detail = Store.get().detail
 	if not autoBefore[listId] then
 		autoBefore[listId] = table.clone(detail and detail.list.id == listId and detail.list.autoAssignees or {})
@@ -1711,13 +2045,16 @@ function Actions.setAutoAssignees(listId: string, ids: { number })
 	setLocalAutoAssignees(listId, ids)
 	local serial = (autoSerial[listId] or 0) + 1
 	autoSerial[listId] = serial
-	task.delay(Config.interaction.debounceSeconds, function()
+	delayCurrent(Config.interaction.debounceSeconds, function()
 		if autoSerial[listId] ~= serial then
 			return
 		end
 		local before = autoBefore[listId]
 		autoBefore[listId] = nil
 		local result = Client.updateList(listId, { autoAssignees = ids })
+		if not resultCurrent(result) then
+			return
+		end
 		if autoSerial[listId] ~= serial then
 			if not result.ok then
 				fail(result)
@@ -1725,8 +2062,10 @@ function Actions.setAutoAssignees(listId: string, ids: { number })
 			return
 		end
 		if result.ok then
-			if Store.get().listId == listId then
+			if Store.get().listId == listId and startedNavigation == navigation then
 				applyDetail(result.data)
+			elseif Store.get().listId == listId then
+				Actions.loadDetail(listId, true)
 			end
 			Actions.refreshHome(true)
 			Actions.toast(
@@ -1757,8 +2096,11 @@ function Actions.pinToGame(listId: string, pinned: boolean)
 end
 
 function Actions.deleteList(listId: string)
-	Debounce.run("deleteList", function()
+	runCurrent("deleteList", function()
 		local result = Client.deleteList(listId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			if Store.get().listId == listId then
 				Store.set({ view = "empty" })
@@ -1779,7 +2121,7 @@ function Actions.deleteList(listId: string)
 end
 
 function Actions.restoreList(listId: string)
-	Debounce.run("restoreList", function()
+	runCurrent("restoreList", function()
 		afterListResult(Client.restoreList(listId), "List restored.")
 		if Store.get().view == "trash" then
 			Actions.loadTrash()
@@ -1788,8 +2130,11 @@ function Actions.restoreList(listId: string)
 end
 
 function Actions.forgetList(listId: string)
-	Debounce.run("forget", function()
+	runCurrent("forget", function()
 		local result = Client.forgetVisit(listId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			if Store.get().listId == listId then
 				Store.set({ view = "empty" })
@@ -1803,10 +2148,18 @@ function Actions.forgetList(listId: string)
 end
 
 function Actions.rotateCode(listId: string)
-	Debounce.run("rotate", function()
+	local startedNavigation = navigation
+	runCurrent("rotate", function()
 		local result = Client.rotateCode(listId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
-			applyDetail(result.data)
+			if startedNavigation == navigation then
+				applyDetail(result.data)
+			elseif Store.get().listId == listId then
+				Actions.loadDetail(listId, true)
+			end
 			Actions.toast("success", "New code made. Everyone who joined with the old code lost access.")
 		else
 			fail(result)
@@ -1815,7 +2168,7 @@ function Actions.rotateCode(listId: string)
 end
 
 function Actions.exportList(listId: string, format: string, done: (string) -> ())
-	Debounce.run("export", function()
+	runCurrent("export", function()
 		local stamps = {}
 		local detail = Store.get().detail
 		if detail and detail.list.id == listId then
@@ -1827,6 +2180,9 @@ function Actions.exportList(listId: string, format: string, done: (string) -> ()
 		end
 		local ok, tz = pcall(Time.offsetRanges, stamps)
 		local result = Client.exportList(listId, format, if ok then tz else nil)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			done(result.data.url)
 		else
@@ -1842,12 +2198,15 @@ local function reloadPeople(listId: string)
 end
 
 function Actions.addPerson(listId: string, username: string, role: string, assignOnly: boolean)
-	Debounce.run("addPerson", function()
+	runCurrent("addPerson", function()
 		local cleaned = string.gsub(username, "^@", "")
 		cleaned = string.gsub(cleaned, "%s", "")
 		local userId = tonumber(cleaned)
 		if not userId then
 			local lookup = Client.userByName(cleaned)
+			if not resultCurrent(lookup) then
+				return
+			end
 			if not lookup.ok then
 				fail(lookup)
 				return
@@ -1858,6 +2217,9 @@ function Actions.addPerson(listId: string, username: string, role: string, assig
 		end
 		local id = userId :: number
 		local result = if assignOnly then Client.assign(listId, id) else Client.putMember(listId, id, role)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Actions.toast(
 				"success",
@@ -1873,8 +2235,11 @@ function Actions.addPerson(listId: string, username: string, role: string, assig
 end
 
 function Actions.setRole(listId: string, userId: number, role: string)
-	Debounce.run("role:" .. userId, function()
+	runCurrent("role:" .. userId, function()
 		local result = Client.putMember(listId, userId, role)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			reloadPeople(listId)
 		else
@@ -1884,8 +2249,11 @@ function Actions.setRole(listId: string, userId: number, role: string)
 end
 
 function Actions.removePerson(listId: string, userId: number, fromAssignments: boolean)
-	Debounce.run("remove:" .. userId, function()
+	runCurrent("remove:" .. userId, function()
 		local result = if fromAssignments then Client.unassign(listId, userId) else Client.removeMember(listId, userId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Actions.toast("info", "Removed " .. Store.personName(userId) .. ".")
 			if userId == Store.get().userId then
@@ -1908,8 +2276,11 @@ function Actions.loadComments(itemId: string, quiet: boolean?)
 	if not quiet then
 		Store.set({ comments = { itemId = itemId, list = {}, loading = true } })
 	end
-	task.spawn(function()
+	spawnCurrent(function()
 		local result = Client.comments(itemId)
+		if not resultCurrent(result) then
+			return
+		end
 		if Store.get().drawerItemId ~= itemId then
 			return
 		end
@@ -1935,8 +2306,11 @@ function Actions.loadComments(itemId: string, quiet: boolean?)
 end
 
 function Actions.addComment(itemId: string, body: string)
-	Debounce.run("comment", function()
+	runCurrent("comment", function()
 		local result = Client.addComment(itemId, body)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			local comments = Store.get().comments
 			if comments and comments.itemId == itemId then
@@ -1977,8 +2351,11 @@ function Actions.deleteComment(itemId: string, commentId: string)
 		end)
 	end
 	changed()
-	task.spawn(function()
+	spawnCurrent(function()
 		local result = Client.deleteComment(commentId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Actions.toast("success", "Comment deleted.")
 		else
@@ -1991,8 +2368,11 @@ function Actions.deleteComment(itemId: string, commentId: string)
 end
 
 function Actions.loadMyTasks()
-	Debounce.run("myTasks", function()
+	runCurrent("myTasks", function()
 		local result = Client.myTasks()
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Store.set({ myTasks = result.data.items })
 			redraw()
@@ -2002,25 +2382,62 @@ function Actions.loadMyTasks()
 	end, 0)
 end
 
+local searchSerial = 0
+local searchBusy = false
+local latestSearch: { query: string, filters: { [string]: string }?, serial: number, epoch: number }? = nil
+
+local function flushSearch()
+	if searchBusy then
+		return
+	end
+	searchBusy = true
+	task.spawn(function()
+		while alive and latestSearch do
+			local current = latestSearch
+			latestSearch = nil
+			if current.epoch ~= Client.generation() then
+				continue
+			end
+			local ok, result = pcall(Client.search, current.query, current.filters)
+			if alive and current.serial == searchSerial and current.epoch == Client.generation() then
+				if ok and result.ok and type(result.data.items) == "table" then
+					Store.set({ searchResults = result.data.items })
+					changed()
+				elseif ok and not result.ok then
+					fail(result)
+				else
+					Actions.toast("error", "Search could not be loaded. Try again.")
+				end
+			end
+		end
+		searchBusy = false
+	end)
+end
+
 function Actions.search(query: string, filters: { [string]: string }?)
+	searchSerial += 1
 	Store.set({ searchQuery = query })
 	if #query < 2 and not filters then
+		latestSearch = nil
 		Store.set({ searchResults = {} })
 		changed()
 		return
 	end
-	Debounce.run("search", function()
-		local result = Client.search(query, filters)
-		if result.ok and Store.get().searchQuery == query then
-			Store.set({ searchResults = result.data.items })
-			changed()
-		end
-	end, 0)
+	latestSearch = {
+		query = query,
+		filters = if filters then table.clone(filters) else nil,
+		serial = searchSerial,
+		epoch = Client.generation(),
+	}
+	flushSearch()
 end
 
 function Actions.loadTrash()
-	Debounce.run("trash", function()
+	runCurrent("trash", function()
 		local result = Client.trash()
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Store.set({ trash = result.data })
 			changed()
@@ -2031,10 +2448,13 @@ function Actions.loadTrash()
 end
 
 function Actions.trashSelected(items: { string }, lists: { string }, restore: boolean, notifications: { number }?)
-	Debounce.run("trashBatch", function()
+	runCurrent("trashBatch", function()
 		local result = if restore
 			then Client.restoreTrash(items, lists, notifications)
 			else Client.deleteTrash(items, lists, notifications)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			local done = if restore then result.data.restored else result.data.deleted
 			local skipped = #(result.data.skipped or {})
@@ -2064,8 +2484,11 @@ function Actions.trashSelected(items: { string }, lists: { string }, restore: bo
 end
 
 function Actions.emptyTrash()
-	Debounce.run("trashBatch", function()
+	runCurrent("trashBatch", function()
 		local result = Client.emptyTrash()
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Actions.toast("success", string.format("Trash emptied. %d items deleted forever.", result.data.deleted))
 			Actions.loadTrash()
@@ -2076,10 +2499,14 @@ function Actions.emptyTrash()
 end
 
 function Actions.loadNotifications()
-	Debounce.run("notifications", function()
+	runCurrent("notifications", function()
+		local sequence = nextRead()
 		local result = Client.notifications()
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
-			applyNotifications(result.data)
+			applyNotifications(result.data, sequence)
 			redraw()
 		end
 	end, 0)
@@ -2134,7 +2561,11 @@ function Actions.notificationCounts(state: Store.State): { [string]: number }
 		counts.updates = 1
 	end
 	for _, n in if state.notifications then state.notifications.list else {} do
-		if not n.read then
+		if
+			not n.read
+			and not (n.kind == "task.assigned" and state.prefs.notifyAssigned == false)
+			and not (n.kind == "comment.mention" and state.prefs.notifyMentions == false)
+		then
 			local tab = Actions.notificationTabOf(n.kind)
 			counts[tab] += 1
 		end
@@ -2186,6 +2617,7 @@ function Actions.markNotificationsRead(keys: { string })
 		return
 	end
 	local state = Store.get()
+	appliedReads.notifications = nextRead()
 	local ids = {}
 	local seen = table.clone(state.seenDue)
 	for _, key in keys do
@@ -2224,7 +2656,7 @@ function Actions.markNotificationsRead(keys: { string })
 			table.insert(list, copy)
 		end
 		Store.set({ notifications = { list = list, unread = unread } })
-		Debounce.run("notificationRead", function()
+		runCurrent("notificationRead", function()
 			Client.readNotifications(nil, ids)
 		end, 0)
 	end
@@ -2236,6 +2668,7 @@ function Actions.deleteNotifications(keys: { string })
 		return
 	end
 	local state = Store.get()
+	appliedReads.notifications = nextRead()
 	local gone = {}
 	local ids = {}
 	for _, key in keys do
@@ -2265,8 +2698,11 @@ function Actions.deleteNotifications(keys: { string })
 	end
 	Store.set({ notifications = { list = list, unread = unread }, notificationSelected = picked })
 	changed()
-	Debounce.run("notificationTrash", function()
+	runCurrent("notificationTrash", function()
 		local result = Client.deleteNotifications(ids)
+		if not resultCurrent(result) then
+			return
+		end
 		if not result.ok then
 			fail(result)
 			Actions.loadNotifications()
@@ -2279,8 +2715,11 @@ function Actions.deleteNotifications(keys: { string })
 			{
 				label = "Undo",
 				run = function()
-					Debounce.run("notificationTrash", function()
-						Client.restoreTrash({}, {}, ids)
+					runCurrent("notificationTrash", function()
+						local restored = Client.restoreTrash({}, {}, ids)
+						if not resultCurrent(restored) then
+							return
+						end
 						Actions.loadNotifications()
 						if Store.get().view == "trash" then
 							Actions.loadTrash()
@@ -2321,11 +2760,11 @@ function Actions.openNotification(n: any, key: string?)
 	end
 	Actions.openList(n.listId)
 	if n.kind == "gamekey.revoked" then
-		task.delay(0.5, function()
+		delayCurrent(0.5, function()
 			Actions.showView("inbox")
 		end)
 	elseif n.itemId then
-		task.delay(0.5, function()
+		delayCurrent(0.5, function()
 			Actions.openDrawer(n.itemId)
 		end)
 	end
@@ -2344,7 +2783,7 @@ function Actions.readNotifications()
 	end
 	Store.set({ notifications = { list = list, unread = 0 } })
 	changed()
-	task.spawn(function()
+	spawnCurrent(function()
 		Client.readNotifications(nil, nil)
 	end)
 end
@@ -2354,8 +2793,11 @@ function Actions.loadActivity()
 	if not listId then
 		return
 	end
-	Debounce.run("activity", function()
+	runCurrent("activity", function()
 		local result = Client.activity(listId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			local ids = {}
 			for _, e in result.data.events do
@@ -2376,8 +2818,11 @@ function Actions.loadReports()
 	if not listId then
 		return
 	end
-	Debounce.run("reports", function()
+	runCurrent("reports", function()
 		local result = Client.reports(listId)
+		if not resultCurrent(result) then
+			return
+		end
 		Store.set({ reports = if result.ok then result.data.reports else {} })
 		local detail = Store.get().detail
 		if detail and (detail.role == "owner" or detail.role == "admin") then
@@ -2389,8 +2834,11 @@ function Actions.loadReports()
 end
 
 function Actions.approveReport(reportId: string)
-	Debounce.run("report:" .. reportId, function()
+	runCurrent("report:" .. reportId, function()
 		local result = Client.approveReport(reportId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Actions.toast("success", "Report added as a task in the Inbox section.")
 			Actions.loadReports()
@@ -2402,8 +2850,11 @@ function Actions.approveReport(reportId: string)
 end
 
 function Actions.dismissReport(reportId: string)
-	Debounce.run("report:" .. reportId, function()
+	runCurrent("report:" .. reportId, function()
 		local result = Client.dismissReport(reportId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Actions.loadReports()
 		else
@@ -2417,8 +2868,11 @@ function Actions.createGameKey(label: string)
 	if not listId then
 		return
 	end
-	Debounce.run("gameKey", function()
+	runCurrent("gameKey", function()
 		local result = Client.createGameKey(listId, label)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Store.set({ newGameKey = result.data.key })
 			Actions.loadReports()
@@ -2433,8 +2887,11 @@ function Actions.deleteGameKey(keyId: string)
 	if not listId then
 		return
 	end
-	Debounce.run("gameKey", function()
+	runCurrent("gameKey", function()
 		local result = Client.deleteGameKey(listId, keyId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Store.clear("newGameKey")
 			Actions.loadReports()
@@ -2445,8 +2902,11 @@ function Actions.deleteGameKey(keyId: string)
 end
 
 function Actions.loadSessions()
-	Debounce.run("sessions", function()
+	runCurrent("sessions", function()
 		local result = Client.sessions()
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Store.set({ sessions = result.data.sessions })
 			changed()
@@ -2455,8 +2915,11 @@ function Actions.loadSessions()
 end
 
 function Actions.signOutDevice(sessionId: string)
-	Debounce.run("device:" .. sessionId, function()
+	runCurrent("device:" .. sessionId, function()
 		local result = Client.signOutDevice(sessionId)
+		if not resultCurrent(result) then
+			return
+		end
 		if result.ok then
 			Actions.toast("info", "That device is signed out.")
 			Actions.loadSessions()
@@ -2479,51 +2942,62 @@ function Actions.submit(
 	progress: (string) -> (),
 	done: (boolean) -> ()
 )
-	Debounce.run("submit:" .. kind, function()
-		local payload = table.clone(fields)
-		payload.kind = kind
-		if attachment then
-			progress("Uploading 0%")
-			local started = Client.startUpload(attachment.name, attachment.size)
-			if not started.ok then
-				fail(started)
-				done(false)
-				return
-			end
-			local uploadId = started.data.uploadId
-			local chunk = started.data.chunkBytes
-			for part = 0, started.data.parts - 1 do
-				local from = part * chunk + 1
-				local data = Base64.encode(attachment.contents, from, from + chunk - 1)
-				local sent = Client.uploadPart(uploadId, part, data)
-				if not sent.ok then
-					Client.cancelUpload(uploadId)
-					fail(sent)
-					done(false)
-					return
-				end
-				progress(string.format("Uploading %d%%", math.floor((part + 1) / started.data.parts * 100)))
-			end
-			payload.uploadId = uploadId
-			progress("Checking the file")
-		else
-			progress("Sending")
+	local epoch = Client.generation()
+	local started = runCurrent("submit:" .. kind, function()
+		if epoch ~= Client.generation() then
+			pcall(done, false)
+			return
 		end
-		local result = Client.submit(payload)
-		if result.ok then
+		local ok, result = pcall(function()
+			local entry, problem = requestRunner.submission(kind, fields, attachment)
+			if not entry then
+				return {
+					ok = false,
+					error = { code = "request_pending", status = 0, message = problem or "Review your saved requests." },
+				}
+			end
+			return requestRunner.run(entry, progress)
+		end)
+		if epoch ~= Client.generation() then
+			pcall(done, false)
+			return
+		end
+		if not ok then
+			Actions.toast(
+				"error",
+				"The report could not be prepared safely. Keep its details and review saved requests before retrying."
+			)
+			pcall(done, false)
+			return
+		end
+		local sent = result.ok and result.data.sent == true
+		if sent then
 			Actions.toast("success", result.data.message or "Sent. Thanks!")
-			done(true)
+		elseif result.ok then
+			pcall(progress, "Awaiting confirmation")
+			Actions.toast(
+				"warning",
+				result.data.message or "Delivery is awaiting confirmation. Check saved requests before retrying."
+			)
 		else
 			fail(result)
-			done(false)
 		end
-		Actions.loadMe()
+		pcall(done, sent)
+		if epoch == Client.generation() and Client.hasSession() then
+			Actions.loadMe()
+		end
 	end, 0)
+	if not started then
+		pcall(done, false)
+	end
 end
 
 function Actions.shutdown()
 	alive = false
-	flushPreferences()
+	navigationConnection.disconnect()
+	requestRunner.stop()
+	pendingRequests.stop()
+	preferences.stop()
 	if stopOffline then
 		stopOffline()
 		stopOffline = nil

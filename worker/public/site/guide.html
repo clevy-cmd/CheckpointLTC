@@ -143,12 +143,15 @@
           <p>Each connection has its own permission toggles. You can limit it to selected lists, pause it or revoke it. Enabled permissions authorize their matching actions. Any action confirmation is handled in your AI app. Pair Studio only if you want the app to work with the open plugin and the Studio information you allow.</p>
           <p>Choose Watch AI connection video to open a window with a selectable link. Copy it, paste it into your browser and press Enter. The page at <a href="/ai-video">checkpointltc.ltclevtec.com/ai-video</a> has the setup walkthrough for Claude, Codex and personal keys.</p>
           <h3>Docking and offline work</h3>
-          <p>In Settings, choose Floating or Studio dock. Resize the window or dock to suit your workspace. Optional offline mode is off by default and can hold up to 200 task changes on this computer for 7 days. Changes sync when my server is reachable again. If a shared task changed while you were offline, review which version to keep.</p>
+          <p>In Settings, choose Floating or Studio dock. Optional offline mode is off by default. Each active window can queue up to 200 task changes. Older changes are kept for review after seven days; signing out pauses them for the original Roblox account. Review earlier-session drafts with the original window closed. If a save warning appears, keep this window open and copy the recovery details.</p>
+          <h3>Recover a lost response</h3>
+          <p>If creating, copying or importing a list, or sending support, needs checking, choose <b>Review saved requests</b>. <b>Check or retry</b> checks the original result before sending again. Dismissing the reminder does not cancel accepted work. Import and attachment contents are not saved with the reminder; choose the original file again only if recovery asks for it. A report with uncertain delivery stays pending instead of being sent again automatically.</p>
+          <p>Approved AI connections stay active until revoked. New app registrations without a live authorization grant are removed after 30 days without use; start setup again from the AI app if an unused registration expires. Pair a specific Studio only for native Studio actions. Streaming normally wakes it when work arrives; HTTP polling is the fallback. Paused sessions need Pair Studio to resume.</p>
           <h3>Tasks and links</h3>
           <p>Done tasks collect in a foldable group at the bottom of each section. Due dates have chips on task rows. When you drag a task, others move aside. Link an object first, then type the task before adding it.</p>
           <p>With Select linked items on, opening a linked task selects its object in Explorer and outlines it in the 3D view. The updated PDF shows CarModel as an example. You can turn this off in Settings.</p>
           <p>Window layer settings, menus that stay inside the window and compact copy link windows are also included. Images on tasks are planned for a future update. The release message appears after updating and after the first install tour, unless Show What's new is turned off.</p>
-          <p><a href="/guide.pdf">Open the complete 66 page PDF</a> for the latest screenshots and full instructions. Some screenshots below show earlier versions of the same controls.</p>
+          <p><a href="/guide.pdf">Open the complete PDF guide</a> for screenshots and full instructions. Some screenshots below show earlier versions of the same controls.</p>
         </section>
 
 
@@ -178,7 +181,7 @@
           </ol>
           <h4>What Roblox shares</h4>
           <ul class="ticks">
-            <li><b>Your UserId.</b> That's how lists know who owns them and who they're shared with. No username, email or password is stored.</li>
+            <li><b>Your UserId.</b> That's how lists know who owns them. Public usernames and display names are cached for lists; Roblox never shares your email or password.</li>
             <li><b>Whether you own the plugin,</b> when it's a paid version. Roblox answers yes or no at login and about once a day after.</li>
             <li><b>The account must match.</b> Log in with the same Roblox account you're signed in to Studio with.</li>
           </ul>
@@ -249,7 +252,7 @@
             <tr><td>Blank list</td><td>Asks for a name, up to 60 characters, and makes an empty list you own.</td></tr>
             <tr><td>Template: Game launch checklist</td><td>12 tasks in 4 sections: Gameplay, Polish, Tech and Launch.</td></tr>
             <tr><td>Template: Bug triage</td><td>6 tasks in 3 sections: New, Fixing and Verify.</td></tr>
-            <tr><td>Import from a JSON or Markdown file</td><td>Opens a file picker for a <kbd>.json</kbd>, <kbd>.md</kbd> or <kbd>.txt</kbd> file up to 256 KB. See <a href="#import">Writing a file to import</a>.</td></tr>
+            <tr><td>Import from a JSON or Markdown file</td><td>Opens a file picker for a <kbd>.json</kbd>, <kbd>.md</kbd> or <kbd>.txt</kbd> file up to 4 MiB. See <a href="#import">Writing a file to import</a>.</td></tr>
             <tr><td>Open a list with a share code</td><td>Type the 8 letter code someone gave you, like <kbd>ABCD 2345</kbd>. Spaces don't matter. You can view the list.</td></tr>
           </table></div>
           <p>You can own up to 50 lists. The command bar has a <b>New list</b> action too.</p>
@@ -458,6 +461,7 @@
             <figure class="fig"><img src="/site/shots/toast.webp" alt="The Undo toast" loading="lazy" decoding="async" width="925" height="94"><figcaption>Right after a delete, the toast has an Undo button for 5 seconds.</figcaption></figure>
           </div>
           <p>The undo button in the list header takes back <b>your own</b> last change on that list, one at a time, going back up to 30 days. It never undoes other people's work.</p>
+          <p>Undo rechecks your current permissions and the affected fields. It refuses if the inverse would overwrite a later change, remove an edited split child or restore access you can no longer grant. A refusal preserves the current work.</p>
           <div class="table-wrap"><table class="keys even">
             <tr><th>You did</th><th>Undo does</th></tr>
             <tr><td>Added a task</td><td>The task goes to the trash</td></tr>
@@ -627,7 +631,7 @@
             <li><b>Remind me</b> sets a due date on every task you add: None, Tomorrow, In 3 days or Next week.</li>
             <li><b>Add the ticked ones as tasks</b> adds them and takes you back to the list.</li>
           </ul>
-          <p class="note">It looks at every Script, LocalScript and ModuleScript in Workspace, ReplicatedStorage, ReplicatedFirst, ServerScriptService, ServerStorage, StarterGui, StarterPack, StarterPlayer, Lighting, SoundService and Teams. Up to 200 TODOs per scan, each up to 200 characters. Unsaved changes in the editor count.</p>
+          <p class="note">It looks at every Script, LocalScript and ModuleScript in Workspace, ReplicatedStorage, ReplicatedFirst, ServerScriptService, ServerStorage, StarterGui, StarterPack, StarterPlayer, Lighting, SoundService and Teams. Up to 500 TODOs per scan, each up to 200 characters. Unsaved changes in the editor count.</p>
         </section>
 
         <section class="topic" id="todo-result">
@@ -688,7 +692,8 @@
             <li><b>Best:</b> move the key into your game's Secrets. In the Creator Dashboard open your game, then <b>Secrets</b>, <b>Create Secret</b>. Name it <kbd>CheckpointLTC</kbd>, paste the key, set the domain to <kbd>checkpointltc.ltclevtec.com</kbd>, then clear the key out of StartReports. For Studio playtests add the same secret under File, Experience Settings, Security, <b>Local Secrets</b>.</li>
             <li>Call the <code>CheckpointLTCReport</code> RemoteFunction from your own report button.</li>
           </ol>
-          <h4>Safe by default</h4>
+          <p><b>Updating an existing integration:</b> back up your scripts first, then use Insert with the current plugin. Recognized generated modules can be updated. A customized CheckpointLTCReports module is left unchanged for manual merging. A custom StartReports loader or Secrets configuration is preserved; update its key manually when prompted. Emoji may count as two characters toward the 500-character report limit.</p>
+<h4>Safe by default</h4>
           <ul class="ticks">
             <li><b>Filtered by Roblox</b> on your server before it's sent. The server refuses anything that wasn't filtered.</li>
             <li><b>Up to 500 characters.</b> One report per player per hour across every server, 120 per game per hour.</li>
@@ -733,7 +738,7 @@
 
         <section class="topic" id="reports-off">
           <h3>Player reports: when a key gets turned off</h3>
-          <p>Your game only lets each player send one report an hour. If one player sends far more than that, someone outside your game has the key and is calling CheckpointLTC with it directly. The key is turned off on the spot.</p>
+          <p>Repeated report attempts can trigger flood protection and turn the key off. This can indicate a leaked key or a broken integration. Claimed player and place details can be false; they do not prove who sent the requests.</p>
           <div class="twoshot">
             <figure class="fig"><img src="/site/shots/notif-fix.webp" alt="A turned off key under Needs fixing" loading="lazy" decoding="async" width="617" height="645"><figcaption>The alert in Notifications, under Needs fixing.</figcaption></figure>
             <figure class="fig"><img src="/site/shots/inbox-off.webp" alt="The turned off key in In game reports" loading="lazy" decoding="async" width="617" height="645"><figcaption>Fix it opens the list's In game reports.</figcaption></figure>
@@ -764,7 +769,7 @@
             <li><b>Add a person</b> by Roblox username or UserId. They join as your default role, editor unless you changed it in Settings. Owners also get <b>Add an admin</b>.</li>
             <li><b>Assign the list</b> puts it under that person's Assigned to me, view only. That's different from assigning a single task.</li>
             <li><b>Auto assign</b> picks people that every new task on this list goes to. Owners and admins only. See <a href="#assign">Auto assign</a>.</li>
-            <li><b>Role and Remove</b> appear on each person, so you can change someone later. Admins can't change other admins.</li>
+            <li><b>Role and Remove</b> appear on each person. Removal also clears alternate list assignments and code-based access. Their known code cannot rejoin; an owner or admin must explicitly invite them back. Admins can't change other admins.</li>
           </ul>
         </section>
 
@@ -912,7 +917,7 @@
 
         <section class="topic" id="import">
           <h3>Writing a file to import</h3>
-          <p>New list, <b>Import from a JSON or Markdown file</b>. Import an export, or write a Markdown file by hand. Up to 256 KB and 500 tasks.</p>
+          <p>New list, <b>Import from a JSON or Markdown file</b>. Import an export, or write a Markdown file by hand. Up to 4 MiB and 500 tasks.</p>
           <div class="table-wrap"><table class="keys">
             <tr><th>Write this</th><th>You get</th></tr>
             <tr><td><code># Shop rework</code></td><td>The list name. Only the first one counts.</td></tr>

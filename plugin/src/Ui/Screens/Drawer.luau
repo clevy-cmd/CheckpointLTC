@@ -105,8 +105,8 @@ function Drawer.new(ctx: any): any
 	local shownVersion = ""
 	local open = false
 
-	local function save(itemId: string, fields: { [string]: any }, message: string?)
-		Actions.updateItem(itemId, fields, message)
+	local function save(itemId: string, fields: { [string]: any }, message: string?, editorBase: any?)
+		Actions.updateItem(itemId, fields, message, editorBase)
 	end
 
 	local function stackedAt(width: number?, designWidth: number): boolean
@@ -158,6 +158,7 @@ function Drawer.new(ctx: any): any
 	end
 
 	local function build(item: any, keepScroll: boolean)
+		local editorBase = table.clone(item)
 		local scroll = if keepScroll then stack.frame.CanvasPosition else Vector2.zero
 		contentMaid:clean()
 		stack:clear()
@@ -183,8 +184,8 @@ function Drawer.new(ctx: any): any
 			keepOnSubmit = true,
 			onFocusLost = function(text, confirmed)
 				local trimmed = string.match(text, "^%s*(.-)%s*$") or ""
-				if editable and trimmed ~= "" and trimmed ~= item.text then
-					save(item.id, { text = trimmed }, "Task updated.")
+				if editable and trimmed ~= "" and trimmed ~= editorBase.text then
+					save(item.id, { text = trimmed }, "Task updated.", editorBase)
 				elseif editable and confirmed then
 					Actions.toast("info", "No changes to save.")
 				end
@@ -395,8 +396,13 @@ function Drawer.new(ctx: any): any
 			zIndex = 58,
 			onFocusLost = function(text, confirmed)
 				local trimmed = string.match(text, "^%s*(.-)%s*$") or ""
-				if editable and trimmed ~= (item.notes or "") then
-					save(item.id, { notes = if trimmed == "" then Client.null else trimmed }, "Notes saved.")
+				if editable and trimmed ~= (editorBase.notes or "") then
+					save(
+						item.id,
+						{ notes = if trimmed == "" then Client.null else trimmed },
+						"Notes saved.",
+						editorBase
+					)
 				elseif editable and confirmed then
 					Actions.toast("info", "No changes to save.")
 				end
@@ -429,6 +435,12 @@ function Drawer.new(ctx: any): any
 			end
 			for _, comment in comments.list do
 				local card = Kit.surface("card", { ZIndex = 52 }, {})
+				Kit.separator({
+					Position = UDim2.new(0.03, 0, 1, -1),
+					Size = UDim2.new(0.94, 0, 0, 1),
+					ZIndex = 53,
+					Parent = card,
+				})
 				local who = Kit.label({
 					text = Store.shortName(comment.authorId) .. "  ·  " .. Time.ago(comment.createdAt),
 					role = "hint",

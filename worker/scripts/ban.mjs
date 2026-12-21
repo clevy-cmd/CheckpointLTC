@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 
 const levels = ["upload", "full", "illegal"];
@@ -30,23 +31,25 @@ function run(sql) {
   writeFileSync(file, sql);
   try {
     const result = spawnSync(
-      "npx",
+      process.execPath,
       [
-        "wrangler",
+        fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url)),
         "d1",
         "execute",
         "checkpointltc",
         local ? "--local" : "--remote",
-        ...(local && process.env.persistTo ? ["--persist-to", `"${process.env.persistTo}"`] : []),
+        ...(local && process.env.persistTo ? ["--persist-to", process.env.persistTo] : []),
+        ...(local && process.env.CHECKPOINT_TEST_CONFIG ? ["--config", process.env.CHECKPOINT_TEST_CONFIG] : []),
         "--json",
         "--file",
-        `"${file}"`,
+        file,
       ],
-      { encoding: "utf8", shell: true },
+      { encoding: "utf8" },
     );
     if (result.status !== 0) stop(result.stderr || result.stdout);
     return JSON.parse(result.stdout);
   } finally {
+    if (!resolve(folder).startsWith(resolve(tmpdir(), "checkpointltc-ban-"))) throw new Error("Unexpected temporary folder");
     rmSync(folder, { recursive: true, force: true });
   }
 }
@@ -66,7 +69,7 @@ if (command === "show") {
   const reason = reasonWords.join(" ").trim();
   if (!levels.includes(level) || !reason) stop(usage);
   const endSessions =
-    level === "upload" ? "" : `UPDATE users SET key_hash = ${quote(`revoked:${randomUUID()}`)} WHERE user_id = ${userId};`;
+    level === "upload" ? "" : `DELETE FROM sessions WHERE user_id = ${userId};\nUPDATE users SET key_hash = ${quote(`revoked:${randomUUID()}`)} WHERE user_id = ${userId};`;
   run(`UPDATE bans SET lifted_at = ${now} WHERE user_id = ${userId} AND lifted_at IS NULL;
 INSERT INTO bans (user_id, level, reason, created_at) VALUES (${userId}, ${quote(level)}, ${quote(reason)}, ${now});
 ${endSessions}`);

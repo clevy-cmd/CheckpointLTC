@@ -6,7 +6,7 @@ import { hashKey, newId, randomToken } from "../crypto";
 import { requireRole } from "../access";
 import { unseal } from "../licence";
 import { audit, availableScopes, connectionCaller, publicConnection } from "./auth";
-import { coordinator, revoke } from "./service";
+import { coordinator, revoke, notifyConnectionRuntimes } from "./service";
 import { accountBudgets, budgets, day, type Connection } from "./types";
 import { authorizeTargets, tools } from "./tools";
 import { isKnownScope, mcpScopes, normalizeScopes, permits } from "./permissions";
@@ -18,7 +18,9 @@ const scopeList = z.array(z.string().max(20).refine((scope) => scope !== "offlin
 const listAccess = z.array(id).min(1).max(50).nullable();
 const grants = z.object({
   label: z.string().trim().min(1).max(40), scopes: scopeList,
-  listIds: listAccess, expiresDays: z.number().int().min(1).max(90).optional(),
+  listIds: listAccess,
+  // Accepted for older clients only. Approved connections remain indefinite.
+  expiresDays: z.number().int().min(1).max(90).optional().describe("Deprecated compatibility field; approved connections do not expire automatically."),
 }).strict();
 
 async function body<T extends z.ZodType>(request: Request, schema: T, maxBytes = 64 * 1024): Promise<z.infer<T>> {
@@ -47,18 +49,24 @@ export async function manage(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.slice("/v1/mcp".length);
   await enforceRateLimit(env.apiLimiter, String(caller.userId));
+  const stream = /^\/runtimes\/([a-z0-9]{6,32})\/stream$/.exec(path);
+  if (request.method === "GET" && stream) {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new ApiError("bad_request", "A WebSocket upgrade is required.");
+    return coordinator(env, caller.userId).fetch(new Request("https://runtime.internal/stream", { headers: {
+      upgrade: "websocket", "x-runtime-user": String(caller.userId), "x-runtime-id": stream[1], "x-runtime-session": caller.sessionId,
+    } }));
+  }
   if (request.method === "GET" && path === "/connections") {
     const rows = await env.DB.prepare("SELECT * FROM mcp_connections WHERE user_id = ? ORDER BY created_at DESC LIMIT 100").bind(caller.userId).all<Connection>();
-    const connections = [];
-    for (const row of rows.results) {
-      connections.push({ ...publicConnection(row), usage: await coordinator(env, caller.userId).inspect(budgets(row.id)) });
-    }
+    const accountSpecs = [...budgets("account").filter((entry) => !entry.key.includes(":")), ...accountBudgets()];
+    const usage = await coordinator(env, caller.userId).inspectMany([...rows.results.map((row) => budgets(row.id)), accountSpecs]);
+    const connections = rows.results.map((row, index) => ({ ...publicConnection(row), usage: usage[index] }));
     const approvals: never[] = [];
     const deliveries = (await env.DB.prepare("SELECT id AS secretRef, connection_id AS connectionId, expires_at AS expiresAt FROM mcp_deliveries WHERE user_id = ? AND expires_at > ?").bind(caller.userId, Date.now()).all()).results;
-    const runtimes = (await env.DB.prepare("SELECT id AS studioSessionId, label, place_id AS placeId, paused, last_seen_at AS lastSeenAt FROM mcp_runtimes WHERE user_id = ? AND last_seen_at > ?").bind(caller.userId, Date.now() - 60_000).all()).results;
+    const runtimes = (await env.DB.prepare("SELECT id AS studioSessionId, label, place_id AS placeId, paused, last_seen_at AS lastSeenAt FROM mcp_runtimes WHERE user_id = ?1 AND (last_seen_at > ?2 OR id IN (SELECT value FROM json_each(?3)))").bind(caller.userId, Date.now() - 60_000, JSON.stringify(await coordinator(env, caller.userId).liveRuntimes())).all()).results;
     const account = await (await me(request, env, caller)).json() as { usage: unknown };
     const queued = await env.DB.prepare("SELECT SUM(status = 'queued') AS queuedCommands, SUM(status = 'claimed') AS runningCommands FROM mcp_commands WHERE user_id = ? AND expires_at > ?").bind(caller.userId, Date.now()).first();
-    return json({ connections, approvals, deliveries, runtimes, serverUrl: `${env.publicOrigin}/mcp`, environment: env.environmentName, accountUsage: await coordinator(env, caller.userId).inspect([...budgets("account").filter((entry) => !entry.key.includes(":")), ...accountBudgets()]), storageLimits: (await import("../config")).limits, storageUsage: account.usage, activeConnections: rows.results.filter((row) => !row.revoked_at && (!row.expires_at || row.expires_at > Date.now())).length, activeConnectionLimit: 10, queueLimit: 20, queued, concurrency: await coordinator(env, caller.userId).concurrency(), serverTime: Date.now() });
+    return json({ connections, approvals, deliveries, runtimes, serverUrl: `${env.publicOrigin}/mcp`, environment: env.environmentName, accountUsage: usage.at(-1), storageLimits: (await import("../config")).limits, storageUsage: account.usage, activeConnections: rows.results.filter((row) => !row.revoked_at && (!row.expires_at || row.expires_at > Date.now())).length, activeConnectionLimit: 10, queueLimit: 20, queued, concurrency: await coordinator(env, caller.userId).concurrency(), serverTime: Date.now() });
   }
   if (request.method === "POST" && path === "/connections") {
     const fields = await body(request, grants);
@@ -92,6 +100,7 @@ export async function manage(request: Request, env: Env): Promise<Response> {
         await env.DB.prepare("UPDATE mcp_commands SET status = 'cancelled' WHERE connection_id = ? AND user_id = ? AND status = 'queued'").bind(row.id, caller.userId).run();
       }
       if (fields.scopes || fields.listIds !== undefined) await audit(env, caller, row.id, "updateConnection", "succeeded");
+      await notifyConnectionRuntimes(env,caller.userId,row.id);
       const updated = await env.DB.prepare("SELECT * FROM mcp_connections WHERE id = ?").bind(row.id).first<Connection>();
       return json({ paused: updated!.paused === 1, connection: publicConnection(updated!) });
     }
@@ -121,19 +130,25 @@ export async function manage(request: Request, env: Env): Promise<Response> {
         env.DB.prepare("INSERT OR IGNORE INTO mcp_pairings VALUES (?, ?)").bind(fields.connectionId, runtimeId),
         env.DB.prepare("UPDATE mcp_runtimes SET paused = 0 WHERE id = ?").bind(runtimeId),
       ]);
+      await coordinator(env, caller.userId).hintRuntime(runtimeId);
       return json({ paired: true });
     }
     if (!runtimeMatch[2]) {
       const fields = await body(request, z.object({ paused: z.boolean() }).strict());
       await env.DB.prepare("UPDATE mcp_runtimes SET paused = ? WHERE id = ?").bind(fields.paused ? 1 : 0, runtimeId).run();
       if (fields.paused) await env.DB.prepare("UPDATE mcp_commands SET status = 'cancelled' WHERE runtime_id = ? AND status = 'queued'").bind(runtimeId).run();
+      await coordinator(env, caller.userId).hintRuntime(runtimeId);
       return json({ paused: fields.paused });
     }
     if (runtimeMatch[2] === "/finish") {
       const fields = await body(request, z.object({ commandId: id, result: z.unknown(), succeeded: z.boolean() }).strict(), 1600 * 1024);
-      const result = await env.DB.prepare("UPDATE mcp_commands SET status = ?, result = ? WHERE id = ? AND runtime_id = ? AND user_id = ? AND status = 'claimed'")
+      const result = await env.DB.prepare("UPDATE mcp_commands SET status = ?, result = ? WHERE id = ? AND runtime_id = ? AND user_id = ? AND status IN ('claimed','unknown')")
         .bind(fields.succeeded ? "succeeded" : "failed", JSON.stringify(fields.result), fields.commandId, runtimeId, caller.userId).run();
-      if (!result.meta.changes) throw new ApiError("not_found", "This command is unavailable.");
+      if (!result.meta.changes) {
+        const previous = await env.DB.prepare("SELECT status FROM mcp_commands WHERE id = ? AND runtime_id = ? AND user_id = ?")
+          .bind(fields.commandId, runtimeId, caller.userId).first<{ status: string }>();
+        if (previous?.status !== "succeeded" && previous?.status !== "failed") throw new ApiError("not_found", "This command is unavailable.");
+      }
       return json({ finished: true });
     }
     const fields = await body(request, z.object({ placeId: z.number().int().nonnegative() }).strict());
@@ -141,6 +156,10 @@ export async function manage(request: Request, env: Env): Promise<Response> {
       await env.DB.prepare("UPDATE mcp_runtimes SET paused = 1 WHERE id = ?").bind(runtimeId).run();
       throw new ApiError("conflict", "The Studio place changed. Register and pair this runtime again.");
     }
+    const activePair = runtime.paused ? null : await env.DB.prepare(`SELECT 1 AS ok FROM mcp_pairings p JOIN mcp_connections c ON c.id = p.connection_id
+      WHERE p.runtime_id = ? AND c.user_id = ? AND c.revoked_at IS NULL AND c.paused = 0 AND (c.expires_at = 0 OR c.expires_at > ?) LIMIT 1`)
+      .bind(runtimeId,caller.userId,Date.now()).first();
+    if (runtime.paused || !activePair) return json({command:null,paused:true});
     const gate = await coordinator(env, caller.userId).take([{ key: "polls", label: "Studio polling", limit: 120, windowMs: 60_000, amount: 1 }]);
     if (!gate.ok) throw new ApiError("rate_limited", "Studio polling limit reached.");
     await env.DB.batch([

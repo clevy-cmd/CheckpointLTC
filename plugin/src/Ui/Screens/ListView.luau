@@ -329,8 +329,9 @@ function ListView.new(ctx: any): any
 		Actions.setFolded({ ListView.foldKey(row.kind, listId, row.section) }, not row.folded)
 	end
 
-	local function buildRow(): any
-		local task = TaskRow.new(handlers, maid)
+	local function buildRow(owner: Maid.Maid?): any
+		local rowOwner = owner or maid
+		local task = TaskRow.new(handlers, rowOwner)
 		local headerFrame = Kit.frame({ Name = "SectionHeader", Visible = false, Parent = task.root })
 		local headerFace = Kit.surface("hover", {
 			Position = UDim2.fromScale(0.015, 0.08),
@@ -366,20 +367,20 @@ function ListView.new(ctx: any): any
 			props = { Position = UDim2.fromScale(0.7, 0), Size = UDim2.fromScale(0.27, 1), Parent = headerFrame },
 		})
 		local headerHit = Kit.hitbox({ ZIndex = 4, Parent = headerFrame })
-		maid:give(headerHit.MouseEnter:Connect(function()
+		rowOwner:give(headerHit.MouseEnter:Connect(function()
 			if not Overlay.isCovered(headerHit) then
 				headerFace.BackgroundTransparency = 0
 			end
 		end))
-		maid:give(headerHit.MouseLeave:Connect(function()
+		rowOwner:give(headerHit.MouseLeave:Connect(function()
 			headerFace.BackgroundTransparency = 1
 		end))
-		maid:give(headerHit.Activated:Connect(function()
+		rowOwner:give(headerHit.Activated:Connect(function()
 			if task.item and task.item.isHeader and not Overlay.isCovered(headerHit) then
 				toggleFold(task.item)
 			end
 		end))
-		Overlay.tooltip(headerHit, "Fold or unfold", nil, maid)
+		Overlay.tooltip(headerHit, "Fold or unfold", nil, rowOwner)
 
 		local baseBind = task.bind
 		function task.bind(self: any, item: any, index: number?, units: number?)
@@ -1096,7 +1097,7 @@ function ListView.new(ctx: any): any
 			onLinesChanged = grow,
 			onSubmit = function(text)
 				if text ~= item.text then
-					Actions.updateItem(item.id, { text = text }, "Task updated.")
+					Actions.updateItem(item.id, { text = text }, "Task updated.", table.clone(item))
 				end
 			end,
 			onFocusLost = function()
@@ -1315,7 +1316,9 @@ function ListView.new(ctx: any): any
 				columnList = VirtualList.new({
 					parent = holder,
 					rowRatio = Kit.rows.taskRow,
-					build = buildRow,
+					build = function()
+						return buildRow(boardMaid)
+					end,
 					lineHeight = TaskRow.lineHeight,
 					lines = function(item)
 						return rowLines(item, TaskRow.widthIn(columnList.frame))
@@ -1356,9 +1359,7 @@ function ListView.new(ctx: any): any
 		local fraction = if total > 0 then done / total else 0
 		progress.Visible = total > 0
 		progressText.Visible = total > 0
-		progressText.Text = if total > 0 and done == total
-			then "All done"
-			else string.format("%d%%", math.floor(fraction * 100 + 0.5))
+		progressText.Text = string.format("%d%%", math.floor(fraction * 100 + 0.5))
 		local finished = total > 0 and done == total
 		local accent, success = Theme.get("accent"), Theme.get("success")
 		local tail = accent:Lerp(Config.accents.purple, 0.45)

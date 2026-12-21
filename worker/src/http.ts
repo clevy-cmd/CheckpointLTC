@@ -56,6 +56,18 @@ export class ApiError extends Error {
   }
 }
 
+export function databaseError(error: unknown): ApiError | null {
+  if (error instanceof ApiError) return error;
+  const message = String(error);
+  if (message.includes("mutation_allowed")) return new ApiError("conflict", "This change can no longer be applied safely. Refresh and review the current version.");
+  if (message.includes("access:removed")) return new ApiError("not_found", "This list is unavailable. Ask its owner to invite you again.");
+  const capacity = /capacity:([a-z_]+)/.exec(message)?.[1];
+  if (!capacity) return null;
+  if (capacity === "player_reports") return new ApiError("cooldown", "One report per player per hour.");
+  if (capacity === "hourly_reports" || capacity === "waiting_reports") return new ApiError("rate_limited", "The report limit was reached. Try again later.");
+  return new ApiError("limit_reached", `The ${capacity.replace(/_/g, " ")} limit was reached. Make room before adding more.`);
+}
+
 const baseHeaders = {
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",

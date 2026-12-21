@@ -1,5 +1,5 @@
 import type { Caller, Env } from "./env";
-import { ApiError, errorResponse, json } from "./http";
+import { ApiError, databaseError, errorResponse, json } from "./http";
 import { authenticate, enforceRateLimit } from "./auth";
 import * as accounts from "./routes/accounts";
 import * as login from "./routes/login";
@@ -17,6 +17,7 @@ import * as review from "./routes/review";
 import * as games from "./routes/games";
 import * as trashRoutes from "./routes/trash";
 import { poll } from "./routes/poll";
+import { operationStatus } from "./routes/operations";
 import { me } from "./routes/me";
 import { undoLast } from "./routes/undo";
 import { listActivity } from "./activity";
@@ -71,6 +72,7 @@ const routes: Route[] = [
   { method: "POST", pattern: at("/v1/game/reports"), auth: false, handler: games.receiveGameReport, limiter: "none", skipIpLimit: true },
 
   { method: "GET", pattern: at("/v1/me"), auth: true, handler: me },
+  { method: "GET", pattern: at("/v1/operations/((?:[A-Za-z0-9:_-]|%[0-9A-Fa-f]{2}){8,160})"), auth: true, handler: operationStatus },
   { method: "POST", pattern: at("/v1/poll"), auth: true, handler: poll },
   { method: "GET", pattern: at("/v1/preferences"), auth: true, handler: preferences.getPreferences },
   { method: "PATCH", pattern: at("/v1/preferences"), auth: true, handler: preferences.patchPreferences },
@@ -82,7 +84,7 @@ const routes: Route[] = [
   { method: "POST", pattern: at("/v1/notifications/read"), auth: true, handler: readNotifications, limiter: "bulk" },
   { method: "POST", pattern: at("/v1/notifications/delete"), auth: true, handler: deleteNotifications, limiter: "bulk" },
   { method: "GET", pattern: at("/v1/tasks/mine"), auth: true, handler: items.myTasks },
-  { method: "GET", pattern: at("/v1/search"), auth: true, handler: items.search },
+  { method: "GET", pattern: at("/v1/search"), auth: true, handler: items.search, limiter: "bulk" },
   { method: "GET", pattern: at("/v1/trash"), auth: true, handler: lists.trash },
   { method: "POST", pattern: at("/v1/trash/restore"), auth: true, handler: trashRoutes.restoreSelected, limiter: "bulk" },
   { method: "POST", pattern: at("/v1/trash/delete"), auth: true, handler: trashRoutes.deleteSelected, limiter: "bulk" },
@@ -90,6 +92,7 @@ const routes: Route[] = [
   { method: "GET", pattern: at("/v1/templates"), auth: true, handler: lists.listTemplates },
 
   { method: "POST", pattern: at("/v1/uploads"), auth: true, handler: uploads.startUpload },
+  { method: "GET", pattern: at(`/v1/uploads/${id}`), auth: true, handler: uploads.getUpload },
   { method: "PUT", pattern: at(`/v1/uploads/${id}/parts/${part}`), auth: true, handler: uploads.putPart },
   { method: "DELETE", pattern: at(`/v1/uploads/${id}`), auth: true, handler: uploads.cancelUpload },
   { method: "POST", pattern: at("/v1/submissions"), auth: true, handler: submissions.submit },
@@ -203,13 +206,15 @@ export default {
       if (new URL(request.url).pathname.startsWith("/media/")) return await serveMedia(request, env);
       return await dispatch(request, env);
     } catch (err) {
-      if (err instanceof ApiError) return errorResponse(err);
+      const known = databaseError(err);
+      if (known) return errorResponse(known);
       console.error("unhandled", err instanceof Error ? err.stack : err);
       return errorResponse(new ApiError("internal", "Something went wrong on the server."));
     }
   },
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    await cleanup(env);
-    if (env.mcpEnabled === "true") await cleanMcp(env);
+    const jobs = await Promise.allSettled([cleanup(env), ...(env.mcpEnabled === "true" ? [cleanMcp(env)] : [])]);
+    for (const job of jobs) if (job.status === "rejected") console.error("scheduled maintenance failed", String(job.reason));
+    if (jobs.some((job) => job.status === "rejected")) throw new Error("Scheduled maintenance incomplete.");
   },
 } satisfies ExportedHandler<Env>;

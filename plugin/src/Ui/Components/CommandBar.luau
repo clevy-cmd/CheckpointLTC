@@ -79,6 +79,14 @@ function CommandBar.open(commands: () -> { Command })
 			Visible = false,
 			Parent = results,
 		}, {})
+		if index > 1 then
+			Kit.separator({
+				Position = UDim2.fromScale(0.03, 0),
+				Size = UDim2.new(0.94, 0, 0, 1),
+				ZIndex = 115,
+				Parent = frame,
+			})
+		end
 		local title = Kit.label({ text = "", role = "body", props = { Size = UDim2.fromScale(0.62, 1), ZIndex = 115 } })
 		title.Parent = frame
 		local subtitle = Kit.label({

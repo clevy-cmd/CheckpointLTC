@@ -15,14 +15,321 @@ Client.reached = Http.reached
 Client.unreachable = Http.unreachable
 
 local session = { userId = 0, key = nil :: string? }
+local epoch = 0
 
 function Client.setSession(userId: number, key: string?)
+	epoch += 1
 	session.userId = userId
 	session.key = key
 end
 
+function Client.generation(): number
+	return epoch
+end
+
+function Client.isResultCurrent(result: Result): boolean
+	return result.requestEpoch == nil or result.requestEpoch == epoch
+end
+
 function Client.hasSession(): boolean
 	return session.userId > 0 and session.key ~= nil
+end
+
+function Client.runtimeStream(runtimeId: string): any
+	assert(session.key, "Sign in before connecting Studio.")
+	if Config.isTestBuild and script.Parent.Parent:GetAttribute("SimulateStreamUnavailable") == true then
+		error("The test build is simulating an unavailable Studio stream.")
+	end
+	local headers = Auth.headers(session.userId, session.key :: string)
+	headers["X-Plugin-Version"] = Config.version
+	if Config.buildKey then
+		headers["X-Build-Key"] = Config.buildKey
+	end
+	local url = Config.apiBaseUrl .. "/v1/mcp/runtimes/" .. HttpService:UrlEncode(runtimeId) .. "/stream"
+	url = string.gsub(string.gsub(url, "^https:", "wss:"), "^http:", "ws:")
+	return HttpService:CreateWebStreamClient(Enum.WebStreamClientType.WebSocket, {
+		Url = url,
+		Method = "GET",
+		Headers = headers,
+	})
+end
+
+local function natural(value: any): boolean
+	return type(value) == "number" and value >= 0 and value < math.huge and value == math.floor(value)
+end
+
+local function validItem(item: any): boolean
+	return type(item) == "table"
+		and type(item.id) == "string"
+		and type(item.text) == "string"
+		and natural(item.version)
+		and item.version > 0
+		and type(item.position) == "number"
+		and math.abs(item.position) < math.huge
+		and type(item.done) == "boolean"
+end
+
+local function validDetail(data: any): boolean
+	if
+		type(data) ~= "table"
+		or type(data.list) ~= "table"
+		or type(data.list.id) ~= "string"
+		or type(data.list.title) ~= "string"
+		or type(data.items) ~= "table"
+		or not natural(data.revision)
+		or type(data.role) ~= "string"
+	then
+		return false
+	end
+	for _, item in data.items do
+		if not validItem(item) then
+			return false
+		end
+	end
+	return true
+end
+
+local function validHome(data: any): boolean
+	if type(data) ~= "table" then
+		return false
+	end
+	for _, key in { "mine", "assigned", "opened" } do
+		if type(data[key]) ~= "table" then
+			return false
+		end
+		for _, summary in data[key] do
+			if type(summary) ~= "table" or type(summary.id) ~= "string" or type(summary.title) ~= "string" then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local function validNotifications(data: any): boolean
+	return type(data) == "table" and type(data.notifications) == "table" and natural(data.unread)
+end
+
+local function validChanges(data: any): boolean
+	if type(data) ~= "table" then
+		return false
+	end
+	if data.mode == "none" or data.mode == "delta" then
+		if not natural(data.revision) or type(data.role) ~= "string" or type(data.presence) ~= "table" then
+			return false
+		end
+		if data.mode == "delta" then
+			if type(data.items) ~= "table" or type(data.removed) ~= "table" then
+				return false
+			end
+			for _, item in data.items do
+				if not validItem(item) then
+					return false
+				end
+			end
+			for _, id in data.removed do
+				if type(id) ~= "string" then
+					return false
+				end
+			end
+		end
+		return true
+	end
+	return validDetail(data)
+end
+
+local function validResponse(method: string, path: string, data: any, payload: any?): boolean
+	if type(data) ~= "table" then
+		return false
+	end
+	local route = string.match(path, "^[^?]+") or path
+	if route == "/v1/login/start" then
+		return type(data.code) == "string"
+			and #data.code > 0
+			and #data.code <= 32
+			and type(data.url) == "string"
+			and string.sub(data.url, 1, #Config.apiBaseUrl + 7) == Config.apiBaseUrl .. "/login/"
+			and type(data.pollToken) == "string"
+			and #data.pollToken > 0
+			and #data.pollToken <= 64
+			and type(data.pollSeconds) == "number"
+			and data.pollSeconds >= 1
+			and data.pollSeconds <= 60
+	end
+	if route == "/v1/login/poll" then
+		return data.status == "pending"
+			or data.status == "done"
+				and natural(data.userId)
+				and data.userId > 0
+				and type(data.key) == "string"
+				and #data.key > 0
+	end
+	if route == "/v1/register" then
+		return natural(data.userId)
+			and data.userId > 0
+			and type(payload) == "table"
+			and data.userId == payload.userId
+			and type(data.key) == "string"
+			and #data.key > 0
+	end
+	if string.match(route, "^/v1/operations/[^/]+$") then
+		if data.state == "unknown" then
+			return true
+		end
+		if type(data.kind) ~= "string" then
+			return false
+		end
+		if data.state == "unavailable" then
+			return true
+		end
+		if data.kind == "submitSupport" then
+			return (data.state == "complete" or data.state == "pending" or data.state == "retryable")
+				and type(data.submissionId) == "string"
+		end
+		if data.kind == "startUpload" then
+			return (data.state == "complete" or data.state == "pending")
+				and type(data.uploadId) == "string"
+				and natural(data.received)
+		end
+		return data.state == "complete" and type(data.listId) == "string"
+	end
+	if route == "/v1/submissions" then
+		return data.sent == true
+				and (data.submissionId == nil or type(data.submissionId) == "string")
+				and natural(data.nextAllowedAt)
+			or data.sent == false and data.pending == true and type(data.submissionId) == "string"
+	end
+	if route == "/v1/uploads" or string.match(route, "^/v1/uploads/[^/]+$") and method == "GET" then
+		local maxParts = math.ceil(Config.fallbackLimits.attachmentMaxBytes / Config.fallbackLimits.uploadChunkBytes)
+		if method == "GET" then
+			local states = {
+				pending = true,
+				complete = true,
+				clean = true,
+				held = true,
+				rejected = true,
+				evidence = true,
+				sent = true,
+				deleting = true,
+			}
+			if
+				not states[data.status]
+				or not natural(data.size)
+				or data.size <= 0
+				or data.size > Config.fallbackLimits.attachmentMaxBytes
+				or type(data.name) ~= "string"
+				or type(data.expired) ~= "boolean"
+			then
+				return false
+			end
+		end
+		return type(data.uploadId) == "string"
+			and natural(data.parts)
+			and data.parts > 0
+			and data.parts <= maxParts
+			and natural(data.chunkBytes)
+			and data.chunkBytes > 0
+			and data.chunkBytes <= Config.fallbackLimits.attachmentMaxBytes
+			and (data.received == nil and method == "POST" or natural(data.received) and data.received <= data.parts)
+			and (method ~= "GET" or data.parts == math.ceil(data.size / data.chunkBytes))
+			and (method ~= "GET" or data.status ~= "complete" or data.received == data.parts)
+			and (
+				method ~= "POST"
+				or type(payload) == "table"
+					and natural(payload.size)
+					and data.parts == math.ceil(payload.size / data.chunkBytes)
+			)
+	end
+	if string.match(route, "^/v1/uploads/[^/]+/parts/%d+$") then
+		return natural(data.parts)
+			and data.parts > 0
+			and data.parts <= math.ceil(
+				Config.fallbackLimits.attachmentMaxBytes / Config.fallbackLimits.uploadChunkBytes
+			)
+			and natural(data.received)
+			and data.received <= data.parts
+			and type(data.complete) == "boolean"
+			and data.complete == (data.received == data.parts)
+	end
+	if route == "/v1/poll" then
+		local changes = data.changes
+		return validHome(data.home)
+			and validNotifications(data.notifications)
+			and (
+				changes == nil
+				or type(changes) == "table" and (type(changes.error) == "table" or validChanges(changes))
+			)
+	end
+	if route == "/v1/notifications" and method == "GET" then
+		return validNotifications(data)
+	end
+	if string.match(route, "^/v1/lists/[^/]+/changes$") then
+		return validChanges(data)
+	end
+	if string.match(route, "^/v1/items/[^/]+$") and method == "DELETE" then
+		return data.deleted == true
+			and natural(data.restorableUntil)
+			and (data.revision == nil or natural(data.revision))
+	end
+	if route == "/v1/lists/templates" then
+		return type(data.templates) == "table"
+	end
+	if route == "/v1/preferences" then
+		return type(data.preferences) == "table"
+	end
+	if route == "/v1/me" then
+		return type(data.limits) == "table" and type(data.userId) == "number"
+	end
+	if route == "/v1/lists" and method == "GET" then
+		return validHome(data)
+	end
+	if
+		route == "/v1/lists"
+		or route == "/v1/lists/import"
+		or string.match(route, "^/v1/lists/[^/]+$") and (method == "GET" or method == "PATCH")
+		or string.match(route, "^/v1/lists/[^/]+/undo$")
+		or string.match(route, "^/v1/lists/[^/]+/duplicate$")
+		or string.match(route, "^/v1/lists/[^/]+/code$")
+		or string.match(route, "^/v1/items/[^/]+/split$")
+		or route == "/v1/lists/open"
+	then
+		return validDetail(data)
+	end
+	if
+		(string.match(route, "^/v1/items/[^/]+$") and (method == "GET" or method == "PATCH"))
+		or string.match(route, "^/v1/lists/[^/]+/items$") and method == "POST"
+		or string.match(route, "^/v1/items/[^/]+/move$")
+		or string.match(route, "^/v1/items/[^/]+/restore$")
+	then
+		return validItem(data.item)
+	end
+	if route == "/v1/search" or route == "/v1/tasks/mine" then
+		if type(data.items) ~= "table" then
+			return false
+		end
+		for _, item in data.items do
+			if not validItem(item) then
+				return false
+			end
+		end
+	end
+	if route == "/v1/mcp/runtimes" and method == "POST" then
+		return type(data.studioSessionId) == "string"
+	end
+	if string.match(route, "^/v1/mcp/runtimes/[^/]+/poll$") then
+		if type(data.paused) ~= "boolean" then
+			return false
+		end
+		local command = data.command
+		return command == nil
+			or type(command) == "table"
+				and type(command.commandId) == "string"
+				and type(command.tool) == "string"
+				and type(command.arguments) == "table"
+				and type(command.placeId) == "number"
+				and type(command.scopes) == "table"
+	end
+	return true
 end
 
 local function authed(method: string, path: string, payload: any?, options: Http.Options?): Result
@@ -30,11 +337,37 @@ local function authed(method: string, path: string, payload: any?, options: Http
 	if not key then
 		return { ok = false, error = { code = "unauthorized", message = "Not signed in yet.", status = 401 } }
 	end
-	return Http.request(method, path, Auth.headers(session.userId, key), payload, options)
+	local started = epoch
+	local result = Http.request(method, path, Auth.headers(session.userId, key), payload, options)
+	if result.ok and not validResponse(method, path, result.data, payload) then
+		result = {
+			ok = false,
+			error = {
+				code = "invalid_response",
+				message = "The server returned an incomplete result. Your pending work is kept; check its status before retrying.",
+				status = result.status,
+			},
+		}
+	end
+	result.requestEpoch = started
+	return result
 end
 
 local function open(method: string, path: string, payload: any?): Result
-	return Http.request(method, path, {}, payload)
+	local started = epoch
+	local result = Http.request(method, path, {}, payload)
+	if result.ok and not validResponse(method, path, result.data, payload) then
+		result = {
+			ok = false,
+			error = {
+				code = "invalid_response",
+				message = "The server returned an incomplete sign-in result. Start sign-in again when the connection is working.",
+				status = result.status,
+			},
+		}
+	end
+	result.requestEpoch = started
+	return result
 end
 
 local function seg(value: string | number): string
@@ -132,18 +465,23 @@ end
 function Client.home(): Result
 	return authed("GET", "/v1/lists")
 end
-function Client.createList(title: string?, template: string?): Result
-	return authed("POST", "/v1/lists", { title = title, template = template })
+function Client.createList(title: string?, template: string?, operationId: string?): Result
+	return authed(
+		"POST",
+		"/v1/lists",
+		{ title = title, template = template },
+		{ operationId = operationId, attempts = 1 }
+	)
 end
 function Client.openByCode(code: string): Result
 	return authed("POST", "/v1/lists/open", { code = code })
 end
-function Client.importList(format: string, content: string, title: string?): Result
+function Client.importList(format: string, content: string, title: string?, operationId: string?): Result
 	return authed(
 		"POST",
 		"/v1/lists/import",
 		{ format = format, content = content, title = title },
-		{ timeout = Config.network.longTimeoutSeconds }
+		{ timeout = Config.network.longTimeoutSeconds, operationId = operationId, attempts = 1 }
 	)
 end
 function Client.getList(listId: string): Result
@@ -161,8 +499,8 @@ end
 function Client.restoreList(listId: string): Result
 	return authed("POST", list(listId) .. "/restore")
 end
-function Client.duplicateList(listId: string): Result
-	return authed("POST", list(listId) .. "/duplicate", {})
+function Client.duplicateList(listId: string, operationId: string?): Result
+	return authed("POST", list(listId) .. "/duplicate", {}, { operationId = operationId, attempts = 1 })
 end
 function Client.rotateCode(listId: string): Result
 	return authed("POST", list(listId) .. "/code")
@@ -252,22 +590,33 @@ function Client.unassign(listId: string, userId: number): Result
 	return authed("DELETE", list(listId) .. "/assignments/" .. seg(userId))
 end
 
-function Client.startUpload(name: string, size: number): Result
-	return authed("POST", "/v1/uploads", { name = name, size = size })
+function Client.startUpload(name: string, size: number, operationId: string?): Result
+	return authed("POST", "/v1/uploads", { name = name, size = size }, { operationId = operationId, attempts = 1 })
+end
+function Client.getUpload(uploadId: string): Result
+	return authed("GET", "/v1/uploads/" .. seg(uploadId))
+end
+function Client.operationStatus(operationId: string): Result
+	return authed("GET", "/v1/operations/" .. seg(operationId))
 end
 function Client.uploadPart(uploadId: string, part: number, data: string): Result
 	return authed(
 		"PUT",
 		"/v1/uploads/" .. seg(uploadId) .. "/parts/" .. tostring(part),
 		{ data = data },
-		{ timeout = 60 }
+		{ timeout = 60, attempts = 1 }
 	)
 end
 function Client.cancelUpload(uploadId: string): Result
 	return authed("DELETE", "/v1/uploads/" .. seg(uploadId))
 end
-function Client.submit(fields: { [string]: any }): Result
-	return authed("POST", "/v1/submissions", fields, { timeout = Config.network.longTimeoutSeconds, attempts = 1 })
+function Client.submit(fields: { [string]: any }, operationId: string?): Result
+	return authed(
+		"POST",
+		"/v1/submissions",
+		fields,
+		{ timeout = Config.network.longTimeoutSeconds, attempts = 1, operationId = operationId }
+	)
 end
 
 return Client

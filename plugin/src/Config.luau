@@ -30,7 +30,6 @@ Config.network = {
 }
 
 Config.refresh = {
-	minimumGapSeconds = 2,
 	idleAfterSeconds = 180,
 	idleMultiplier = 4,
 	presenceSeconds = 60,
@@ -189,6 +188,8 @@ Config.whatsNew = {
 	version = "1.2.3",
 	items = {
 		"Enabled AI permissions now authorize their actions without a separate approval in Studio. Any action confirmation stays in your AI app.",
+		"Saved requests let you check a lost create, copy, import or support reply before retrying. Earlier-session offline drafts stay available for review.",
+		"Safer sharing and undo preserve current access and later edits. Paired Studio uses live work hints with an automatic polling fallback.",
 		"List access and your existing owner, admin, editor and viewer rules still apply to every AI action.",
 		"The AI setup walkthrough is available from AI connections, with updated instructions in the web and PDF guides.",
 		"AI setup now shows a copyable MCP server URL, personal key and complete Authorization header value, with separate instructions for personal keys and browser sign in.",

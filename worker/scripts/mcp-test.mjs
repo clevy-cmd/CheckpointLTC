@@ -1,17 +1,52 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
+import WebSocket from "ws";
 
-const base = process.env.mcpTestOrigin || "http://localhost:8788";
-if (!/^http:\/\/(localhost|127\.0\.0\.1):8788$/.test(base) && base !== "https://checkpointltc-staging.clevy-236.workers.dev") throw new Error("Tests only target isolated local data or staging.");
-const buildKey = readFileSync(new URL("../../private/credentials/staging-key.txt", import.meta.url), "utf8").trim();
+const base = process.env.mcpTestOrigin || "http://127.0.0.1:8787";
+const origin = new URL(base);
+const local = origin.protocol === "http:" && ["localhost", "127.0.0.1"].includes(origin.hostname) && origin.pathname === "/";
+const staging = base === "https://checkpointltc-staging.clevy-236.workers.dev" && process.env.MCP_TEST_ALLOW_STAGING === "1";
+if (!local && !staging) throw new Error("Tests require isolated loopback data or explicitly enabled staging.");
+const buildKey = process.env.MCP_TEST_KEY || "";
+if (staging && !buildKey) throw new Error("Staging tests need their build key supplied through the environment.");
 let passed = 0;
 let rpcId = 0;
 const createdLists = [];
 const connections = [];
 const users = [];
+const streams = [];
 const stamp = randomUUID().slice(0, 8);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function stream(user, runtimeId) {
+  const socket = new WebSocket(`${base.replace(/^http/, "ws")}/v1/mcp/runtimes/${runtimeId}/stream`, {
+    headers: { authorization: `Bearer ${user.key}`, "x-roblox-user-id": String(user.userId) },
+    handshakeTimeout: 5000,
+  });
+  streams.push(socket);
+  socket.messages = [];
+  socket.on("message", (data) => socket.messages.push(data.toString()));
+  await new Promise((resolve, reject) => {
+    socket.once("open", resolve);
+    socket.on("error", reject);
+    socket.once("unexpected-response", (_request, response) => {
+      response.resume();
+      const error = new Error("Stream upgrade refused");
+      error.status = response.statusCode;
+      reject(error);
+    });
+  });
+  return socket;
+}
+
+async function message(socket, expected) {
+  for (let i = 0; i < 100; i++) {
+    const index = socket.messages.indexOf(expected);
+    if (index >= 0) { socket.messages.splice(index, 1); return true; }
+    await delay(50);
+  }
+  return false;
+}
 
 function check(name, condition) {
   assert.ok(condition, name);
@@ -32,7 +67,7 @@ async function request(path, method = "GET", user, body, extra = {}) {
 
 async function register(userId) {
   const result = await request("/v1/register", "POST", null, { userId, label: "MCP test" }, { "x-build-key": buildKey });
-  check("staging fixture session created", result.status === 201 && result.data.key);
+  check("isolated fixture session created", result.status === 201 && result.data.key);
   const user = result.data;
   users.push(user);
   return user;
@@ -176,10 +211,18 @@ async function main() {
   const runtime = await request("/v1/mcp/runtimes", "POST", a, { placeId: 123, label: "Scratch fixture", version: "1.1.3" });
   check("runtime starts paused", runtime.status === 201 && runtime.data.paused);
   const runtimeId = runtime.data.studioSessionId;
+  const push = await stream(a, runtimeId);
+  check("authenticated Studio stream upgrades and checks queued work", await message(push, "checkpoint:work"));
+  let foreignUpgrade = 0;
+  try { await stream(b, runtimeId); } catch (error) { foreignUpgrade = error.status; }
+  check("foreign user cannot subscribe to runtime hints", foreignUpgrade === 404);
+  push.send("checkpoint:ping");
+  check("runtime heartbeat receives auto-response", await message(push, "checkpoint:pong"));
   check("other user cannot claim runtime", (await request(`/v1/mcp/runtimes/${runtimeId}/poll`, "POST", b, { placeId: 123 })).status === 404);
   await request(`/v1/mcp/runtimes/${runtimeId}/pair`, "POST", a, { connectionId: ca.id });
   const queued = await tool(ca, "setPanelMode", { studioSessionId: runtimeId, mode: "dock" }, true);
   check("paired Studio command queued", queued.status === "queued");
+  check("durable command sends only a work-available hint", await message(push, "checkpoint:work"));
   check("unpaired AI cannot inspect runtime", !!(await tool(narrow, "getStudioState", { studioSessionId: runtimeId })).error);
   const claimed = await request(`/v1/mcp/runtimes/${runtimeId}/poll`, "POST", a, { placeId: 123 });
   check("paired runtime claims its command", claimed.data.command?.commandId === queued.commandId);
@@ -187,8 +230,24 @@ async function main() {
   check("runtime receives server selected list policy", claimed.data.command && Object.hasOwn(claimed.data.command, "allowedListIds") && claimed.data.command.allowedListIds === null);
   const finishedCommand = await request(`/v1/mcp/runtimes/${runtimeId}/finish`, "POST", a, { commandId: queued.commandId, succeeded: true, result: { mode: "dock", sample: "x".repeat(90 * 1024) } });
   check("Studio results above 64 KiB are accepted within bounds", finishedCommand.status === 200);
+  check("finish retry is idempotent", (await request(`/v1/mcp/runtimes/${runtimeId}/finish`, "POST", a, {
+    commandId: queued.commandId, succeeded: false, result: { mode: "must-not-overwrite" },
+  })).status === 200);
   check("AI can read command outcome", (await tool(ca, "getStudioCommand", { commandId: queued.commandId })).status === "succeeded");
   check("other user's command reference refused", (await tool(cb, "getStudioCommand", { commandId: queued.commandId })).error?.code === "not_found");
+  const beforeHeartbeat = (await request("/v1/mcp/connections", "GET", a)).data.accountUsage.find((row) => row.key === "polls").used;
+  await delay(16_000);
+  push.send("checkpoint:ping");
+  check("idle stream still answers heartbeat", await message(push, "checkpoint:pong"));
+  const afterHeartbeat = (await request("/v1/mcp/connections", "GET", a)).data;
+  check("heartbeat consumes no Studio polling budget", afterHeartbeat.accountUsage.find((row) => row.key === "polls").used === beforeHeartbeat);
+  check("live push runtime remains listed without idle HTTP polls", afterHeartbeat.runtimes.some((row) => row.studioSessionId === runtimeId));
+  push.messages.length=0;
+  await request(`/v1/mcp/connections/${ca.id}`,"PATCH",a,{paused:true});
+  check("pausing a paired connection wakes its runtime",await message(push,"checkpoint:work"));
+  check("last paused pairing stops idle runtime polling",(await request(`/v1/mcp/runtimes/${runtimeId}/poll`,"POST",a,{placeId:123})).data.paused===true);
+  await request(`/v1/mcp/connections/${ca.id}`,"PATCH",a,{paused:false});
+  check("an existing resumed pairing can claim work again",(await request(`/v1/mcp/runtimes/${runtimeId}/poll`,"POST",a,{placeId:123})).data.paused===false);
   const linked = await tool(ca, "linkSelection", { studioSessionId: runtimeId, itemId, selectionToken: "a".repeat(32), selectionPath: "Workspace.CarModel" }, true);
   check("enabled Studio task permission queues linking without approval", linked.status === "queued" && !linked.approvalRequired);
   check("place changes stop runtime", (await request(`/v1/mcp/runtimes/${runtimeId}/poll`, "POST", a, { placeId: 999 })).status === 409);
@@ -256,14 +315,18 @@ async function main() {
   check("limits do not disclose raw credentials", !JSON.stringify(usage).includes(ca.key));
   const activity = await tool(ca, "getMcpActivity");
   check("audit omits task and credential content", !JSON.stringify(activity).includes(text) && !JSON.stringify(activity).includes(ca.key));
-  writeFileSync(new URL("../../private/reports/2026-12-19/mcp/mcpTestResults.json", import.meta.url), JSON.stringify({ origin: base, passed, at: new Date().toISOString(), toolCount: catalog.data.result.tools.length }, null, 2));
-  writeFileSync(new URL(`../../private/reports/2026-12-19/mcp/mcpTestResults${base.startsWith("https") ? "Staging" : "Local"}.json`, import.meta.url), JSON.stringify({ origin: base, passed, at: new Date().toISOString(), toolCount: catalog.data.result.tools.length }, null, 2));
+  await request(`/v1/mcp/runtimes/${runtimeId}/pair`,"POST",a,{connectionId:ca.id});
+  push.messages.length=0;
+  await request(`/v1/mcp/connections/${ca.id}`,"DELETE",a);
+  check("revoking the last pairing wakes its runtime",await message(push,"checkpoint:work"));
+  check("revoked pairings stop idle runtime polling",(await request(`/v1/mcp/runtimes/${runtimeId}/poll`,"POST",a,{placeId:123})).data.paused===true);
 }
 
 try {
   await main();
   console.log(`Passed ${passed} MCP checks.`);
 } finally {
+  for (const socket of streams) socket.terminate();
   for (const { user, id } of connections) await request(`/v1/mcp/connections/${id}`, "DELETE", user);
   for (const { user, id } of createdLists) {
     await request(`/v1/lists/${id}`, "DELETE", user);

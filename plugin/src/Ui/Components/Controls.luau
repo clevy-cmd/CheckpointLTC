@@ -217,6 +217,12 @@ function Controls.toggle(
 	props: Kit.Props?
 ): Toggle
 	local root = Kit.frame(props)
+	Kit.separator({
+		Position = UDim2.new(0.03, 0, 1, -1),
+		Size = UDim2.new(0.94, 0, 0, 1),
+		ZIndex = root.ZIndex + 1,
+		Parent = root,
+	})
 	local textArea = Kit.frame({ Size = UDim2.fromScale(0.78, 1), Parent = root })
 	local title = Kit.label({
 		text = text,
@@ -297,6 +303,12 @@ export type CheckOptions = {
 local function choice(options: CheckOptions, maid: Maid.Maid, props: Kit.Props?, switch: boolean): Check
 	local enabled = options.enabled ~= false
 	local root = Kit.frame(props)
+	Kit.separator({
+		Position = UDim2.new(0.03, 0, 1, -1),
+		Size = UDim2.new(0.94, 0, 0, 1),
+		ZIndex = root.ZIndex + 1,
+		Parent = root,
+	})
 	local textX, textWidth = if switch then 0 else 0.12, if switch then 0.8 else 0.86
 	local column = Kit.frame({
 		Position = UDim2.fromScale(if switch then 0.84 else 0, 0),
@@ -592,7 +604,7 @@ function Controls.divider(props: Kit.Props?): Frame
 	for key, value in props or {} do
 		merged[key] = value
 	end
-	return Kit.surface("line", merged)
+	return Kit.separator(merged)
 end
 
 return Controls

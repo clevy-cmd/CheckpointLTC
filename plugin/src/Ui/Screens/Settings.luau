@@ -3,6 +3,7 @@
 local Actions = require(script.Parent.Parent.Parent.State.Actions)
 local AiConnections = require(script.Parent.AiConnections)
 local Config = require(script.Parent.Parent.Parent.Config)
+local Client = require(script.Parent.Parent.Parent.Api.Client)
 local Controls = require(script.Parent.Parent.Components.Controls)
 local Files = require(script.Parent.Parent.Parent.Studio.Files)
 local GrowingTextBox = require(script.Parent.Parent.Components.GrowingTextBox)
@@ -224,12 +225,24 @@ function Settings.new(ctx: any): any
 					"Needs a connection: deleting, comments, sharing, roles, new lists, uploads and AI.",
 					"When you're back, waiting changes send by themselves, in order, with your normal sign in. My server still checks your access on every one. Teammates see them once they sync.",
 					"If someone changed the same task text while you were offline, you pick Keep mine or Keep theirs. If they deleted the task, your version comes back as a new task.",
-					"Up to 200 waiting changes, kept for 7 days. Only this computer has them, so your other computers see them after this one syncs.",
-					"Turning this off removes the saved copies. Changes already waiting still sync.",
+					"Up to 200 waiting changes per active window. Drafts older than 7 days are retained for review instead of sent automatically. Only this computer has unsynced drafts, so your other computers see them after this one syncs.",
+					"Saved drafts from earlier Studio sessions are offered for review after restart. Close their original window before recovering them in another window. Studio's local settings can fail or appear late; keep Studio open and copy your draft if a save warning appears.",
+					"Turning this off removes cached list copies. Changes already waiting still sync or remain available for review.",
 				}
 			do
 				note(line)
 			end
+		end
+		if
+			((Store.get().pendingRequests or 0) > 0 or Store.get().requestStorageWarning) and ctx.reviewSavedRequests
+		then
+			add(
+				Controls.button(
+					{ text = "Review saved requests", kind = "ghost", onClick = ctx.reviewSavedRequests },
+					contentMaid
+				).root,
+				Kit.rows.button
+			)
 		end
 		choiceRow(
 			"Long tasks show",
@@ -413,6 +426,7 @@ function Settings.new(ctx: any): any
 		add(Controls.sectionTitle("Signed in on"), Kit.rows.section)
 		for _, session in Store.get().sessions or {} do
 			local row = Kit.surface("card", {}, {})
+			Kit.separator({ Position = UDim2.new(0.03, 0, 1, -1), Size = UDim2.new(0.94, 0, 0, 1), Parent = row })
 			local label = Kit.label({
 				text = session.label .. (if session.current then "  ·  this one" else ""),
 				role = "body",
@@ -672,11 +686,15 @@ function Settings.new(ctx: any): any
 					fields.category = draft.category
 				end
 				local file = attachment
+				local senderEpoch = Client.generation()
 				Actions.submit(
 					supportKind,
 					fields,
 					if file then { name = file.name, size = file.size, contents = file.contents } else nil,
 					function(text)
+						if senderEpoch ~= Client.generation() then
+							return
+						end
 						progressText = text
 						if sendButton then
 							sendButton.setText(text)
@@ -684,6 +702,10 @@ function Settings.new(ctx: any): any
 					end,
 					function(ok)
 						sending = false
+						if senderEpoch ~= Client.generation() then
+							signature = ""
+							return
+						end
 						if ok then
 							draft = { title = "", body = "", steps = "", includeInfo = true, category = nil }
 							attachment = nil
@@ -748,6 +770,8 @@ function Settings.new(ctx: any): any
 		end
 		table.insert(parts, state.display.panelMode)
 		table.insert(parts, tostring(state.display.taskLines))
+		table.insert(parts, tostring(state.pendingRequests))
+		table.insert(parts, tostring(state.requestStorageWarning))
 		table.insert(parts, tostring(state.display.layer))
 		table.insert(parts, tostring(state.display.selectLinked))
 		table.insert(parts, tostring(state.display.offlineMode))
@@ -805,14 +829,12 @@ function Settings.new(ctx: any): any
 						title = if waiting > 0 then "Changes still waiting" else "Log out?",
 						body = if waiting > 0
 							then string.format(
-								"%d %s haven't reached my server yet. Logging out now throws %s away. Get back online first to keep %s.",
+								"%d %s are still waiting. They stay saved for this Roblox account on this computer. Sign in again to continue them. Keep a copy if Studio has shown a save warning.",
 								waiting,
-								if waiting == 1 then "change" else "changes",
-								if waiting == 1 then "it" else "them",
-								if waiting == 1 then "it" else "them"
+								if waiting == 1 then "change" else "changes"
 							)
 							else "This computer signs out. Your lists stay on the server and come back when you log in again.",
-						confirm = if waiting > 0 then "Discard and log out" else "Log out",
+						confirm = "Log out",
 						danger = true,
 						onConfirm = Actions.signOut,
 					})

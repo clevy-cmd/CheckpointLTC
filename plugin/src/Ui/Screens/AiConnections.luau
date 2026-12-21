@@ -150,7 +150,12 @@ function AiConnections.build(add: (GuiObject, any) -> (), maid: any)
 		note("Nothing connected yet. Follow the steps below to connect Claude, ChatGPT or another AI app.")
 	end
 	local currentRuntime = AiBridge.runtimeId()
-	for _, connection in active do
+	for index, connection in active do
+		if index > 1 then
+			add(Controls.divider(), function(designWidth: number): number
+				return designWidth
+			end)
+		end
 		step(connection.label)
 		local on = #connection.scopes
 		note(
@@ -177,7 +182,7 @@ function AiConnections.build(add: (GuiObject, any) -> (), maid: any)
 					connection.label
 						.. " may use CheckpointLTC in "
 						.. game.Name
-						.. " with the Studio permissions you turned on. Anything that changes your game still asks you first.",
+						.. " with the Studio permissions you turned on. Those permissions authorize matching actions. Your AI app handles confirmation in chat.",
 					"Pair",
 					function()
 						AiBridge.request(
@@ -199,6 +204,9 @@ function AiConnections.build(add: (GuiObject, any) -> (), maid: any)
 		end, "ghost")
 	end
 	heading(if #active == 0 then "Connect your AI" else "Connect another AI")
+	note(
+		"New app registrations without an approved connection are removed after 30 days without use. Approved connections stay active until you revoke them. If an unused registration expires, start setup again from your AI app."
+	)
 	if #active == 0 or fold("ai:connect", "Show the steps", "Hide the steps") then
 		note(
 			"Choose one connection method. Use browser sign in below if your app supports OAuth, or choose Use a personal key instead for token or header fields. You do not need both."

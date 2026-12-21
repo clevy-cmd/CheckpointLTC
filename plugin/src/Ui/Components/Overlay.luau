@@ -495,17 +495,7 @@ function Overlay.notes(options: {
 			continue
 		end
 		if entry.divided then
-			local divider = Kit.surface("dim", { ZIndex = 113, Parent = list })
-			divider.BackgroundTransparency = 0.55
-			Kit.create("UIGradient", {
-				Transparency = NumberSequence.new({
-					NumberSequenceKeypoint.new(0, 1),
-					NumberSequenceKeypoint.new(0.5, 0),
-					NumberSequenceKeypoint.new(1, 1),
-				}),
-				Parent = divider,
-			})
-			line = divider
+			line = Kit.separator({ ZIndex = 113, Parent = list })
 		end
 		local row = Kit.frame({ ZIndex = 113, Parent = list })
 		local dot = Kit.label({

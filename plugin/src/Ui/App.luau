@@ -8,6 +8,8 @@ local AiBridge = require(script.Parent.Parent.Studio.AiBridge)
 local AiConnections = require(script.Parent.Screens.AiConnections)
 local CommandBar = require(script.Parent.Components.CommandBar)
 local Config = require(script.Parent.Parent.Config)
+local Client = require(script.Parent.Parent.Api.Client)
+local Files = require(script.Parent.Parent.Studio.Files)
 local Drawer = require(script.Parent.Screens.Drawer)
 local Dropdown = require(script.Parent.Components.Dropdown)
 local Kit = require(script.Parent.Kit)
@@ -144,12 +146,36 @@ function App.mount(
 			return nil, nil, "subtext", nil
 		end
 		if status.conflicts > 0 then
-			return plural(status.conflicts, "task needs a choice", "tasks need a choice"),
+			return if status.storageWarning
+				then "Studio could not confirm saving. Keep this window open."
+				else plural(status.conflicts, "task needs a choice", "tasks need a choice"),
 				"Review",
 				"warning",
 				function()
 					App.reviewConflicts()
 				end
+		end
+		if status.attention > 0 then
+			return if status.storageWarning
+				then "Studio could not confirm saving. Keep this window open."
+				else plural(status.attention, "draft needs attention", "drafts need attention"),
+				"Review",
+				"warning",
+				App.reviewDrafts
+		end
+		if status.storageWarning then
+			return "Studio could not confirm saving. Keep this window open.",
+				"Retry save",
+				"warning",
+				Actions.retryOfflineSave
+		end
+		if (state.pendingRequests or 0) > 0 or state.requestStorageWarning then
+			return if state.requestStorageWarning
+				then "Studio could not confirm saving a request. Keep this window open."
+				else plural(state.pendingRequests or 0, "request needs checking", "requests need checking"),
+				"Review",
+				"warning",
+				App.reviewSavedRequests
 		end
 		if status.down and not RunService:IsRunning() and (state.display.offlineMode or status.waiting > 0) then
 			return if status.waiting > 0
@@ -196,6 +222,7 @@ function App.mount(
 	ctx.openCommandBar = function()
 		App.openCommandBar(ctx)
 	end
+	ctx.reviewSavedRequests = App.reviewSavedRequests
 	ctx.scanTodos = function()
 		task.spawn(function()
 			Actions.toast("info", "Scanning scripts for TODO comments.")
@@ -506,6 +533,149 @@ local function clip(text: string): string
 	return flat
 end
 
+local function recoverSavedRequest(entry: any)
+	Actions.recoverSavedRequest(entry, function(result)
+		if result.ok or result.error.code ~= "needs_file" then
+			return
+		end
+		Overlay.confirm({
+			title = "Choose the original file",
+			body = result.error.message .. " A different file will leave the saved request unchanged.",
+			confirm = "Choose file",
+			cancel = "Keep saved",
+			tall = true,
+			onConfirm = function()
+				local epoch = Client.generation()
+				task.spawn(function()
+					local types = if entry.kind == "importList"
+						then { "json", "md", "txt" }
+						else { "mp4", "mov", "png", "jpg", "jpeg", "txt" }
+					local maxBytes = if entry.kind == "importList"
+						then 4 * 1024 * 1024
+						else Config.fallbackLimits.attachmentMaxBytes
+					local file, problem = Files.pick(types, maxBytes)
+					if epoch ~= Client.generation() then
+						return
+					end
+					if problem then
+						Actions.toast("warning", problem)
+					elseif file and Actions.supplySavedRequestFile(entry, file) then
+						recoverSavedRequest(entry)
+					end
+				end)
+			end,
+		})
+	end)
+end
+
+function App.reviewSavedRequests()
+	Actions.refreshSavedRequests(true)
+	local items: { Dropdown.Item } = {}
+	for _, entry in Actions.savedRequests() do
+		local label = if entry.kind == "createList"
+			then "Create list: " .. (entry.input.title or "Untitled")
+			elseif entry.kind == "duplicateList" then "Copy list"
+			elseif entry.kind == "importList" then "Import list"
+			else "Report: " .. ((entry.input.fields and entry.input.fields.title) or "Saved report")
+		table.insert(items, {
+			text = clip(label),
+			items = function()
+				return {
+					{
+						text = "Check or retry",
+						run = function()
+							Overlay.confirm({
+								title = "Recover this request?",
+								body = "Your current sign-in and access will be checked. Close the original Studio window before recovering a request saved in another session. The original request identity will be used.",
+								confirm = "Check request",
+								cancel = "Keep saved",
+								tall = true,
+								onConfirm = function()
+									recoverSavedRequest(entry)
+								end,
+							})
+						end,
+					},
+					{
+						text = "Copy saved details",
+						run = function()
+							local ok, contents =
+								pcall(game:GetService("HttpService").JSONEncode, game:GetService("HttpService"), entry)
+							if not ok then
+								Actions.toast("warning", "These saved details could not be displayed safely.")
+								return
+							end
+							Overlay.prompt({
+								title = "Saved request details",
+								body = entry.message or "Keep a copy before dismissing an unresolved request.",
+								placeholder = "Saved details",
+								initial = contents,
+								readOnly = true,
+								multiline = true,
+								maxLength = #contents,
+								confirm = "Done",
+							})
+						end,
+					},
+					{ divider = true, text = "" },
+					{
+						text = "Dismiss saved request",
+						danger = true,
+						run = function()
+							Overlay.confirm({
+								title = "Dismiss this reminder?",
+								body = "This removes the saved reminder on this computer. It does not cancel work already accepted by the server or delete its result. Check your lists or report status first to avoid starting another copy.",
+								confirm = "Dismiss reminder",
+								cancel = "Keep saved",
+								danger = true,
+								tall = true,
+								onConfirm = function()
+									Actions.dismissSavedRequest(entry)
+								end,
+							})
+						end,
+					},
+				}
+			end,
+		})
+	end
+	if #items == 0 then
+		Actions.toast("info", "There are no saved requests to recover.")
+		return
+	end
+	Dropdown.open(items)
+end
+
+function App.reviewDrafts()
+	local entry = Actions.offlineDrafts()[1]
+	if not entry then
+		return
+	end
+	local contents = game:GetService("HttpService"):JSONEncode(entry)
+	Overlay.prompt({
+		title = "Your saved draft",
+		body = (entry.message or "This draft needs review.") .. " You can select and copy the saved details below.",
+		placeholder = "Saved draft",
+		initial = contents,
+		readOnly = true,
+		multiline = true,
+		maxLength = #contents,
+		confirm = "Continue",
+		onConfirm = function()
+			Overlay.confirm({
+				title = "Retry this draft?",
+				body = "Your current sign-in and list access will be checked again. Older drafts may need manual reconciliation if the original task no longer exists. Keep a copy if you are unsure.",
+				confirm = "Retry draft",
+				cancel = "Keep saved",
+				tall = true,
+				onConfirm = function()
+					Actions.retryOfflineDraft(entry)
+				end,
+			})
+		end,
+	})
+end
+
 function App.reviewConflicts()
 	local conflict = Actions.offlineConflicts()[1]
 	if not conflict then
@@ -521,7 +691,7 @@ function App.reviewConflicts()
 	Overlay.confirm({
 		title = "Which version do you keep?",
 		body = string.format(
-			'While you were offline you changed %s to "%s". %s changed it to "%s".',
+			'Your saved draft changed %s to "%s". %s changed it to "%s".',
 			if textChanged then "a task" else "a task's notes",
 			clip(mine),
 			Store.shortName(theirs.updatedBy),

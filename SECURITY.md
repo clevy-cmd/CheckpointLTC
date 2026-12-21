@@ -7,4 +7,6 @@ Found a way to see or change lists you shouldn't, log in as someone else, or any
 
 Keeping it private means it gets fixed before anyone else can use it.
 
-Worth knowing before you dig in: the code being public doesn't make it less safe. Nothing secret lives in this repo. The Roblox OAuth secret is a Cloudflare Worker secret, user keys are only stored as hashes, and every permission is checked on the server.
+The code is public so you can check it. User keys are stored as hashes; Roblox secrets stay on the server. Report a leaked key privately too. The server checks account permissions for both the plugin and AI connections.
+
+Keep keys, login links, attachments and private notes out of public issues. Use temporary local data when reproducing a problem.

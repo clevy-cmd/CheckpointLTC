@@ -4,6 +4,7 @@ import { newId } from "../crypto";
 import { limits, uploadTypes } from "../config";
 import * as v from "../validate";
 import { loadPreferences } from "./preferences";
+import { completedOperation, operationFor, recordOperation } from "../operations";
 
 export interface UploadRow {
   id: string;
@@ -13,13 +14,18 @@ export interface UploadRow {
   size: number;
   parts: number;
   received: number;
-  status: "pending" | "complete" | "clean" | "held" | "rejected" | "evidence" | "sent";
+  status: "pending" | "complete" | "clean" | "held" | "rejected" | "evidence" | "sent" | "deleting";
   verdict: string | null;
   scores: string | null;
   review_hash: string | null;
   keep: number;
   created_at: number;
   expires_at: number | null;
+  processing_until: number | null;
+  processing_token: string | null;
+  cleanup_after: number | null;
+  review_delivery: string | null;
+  reserved: number;
 }
 
 export const fileKey = (id: string) => `files/${id}`;
@@ -30,6 +36,18 @@ export function requireUploadsAllowed(caller: Caller): void {
 }
 
 const sizeText = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+function uploadState(upload: UploadRow) {
+  return { uploadId: upload.id, name: upload.name, size: upload.size, parts: upload.parts,
+    received: upload.received, status: upload.status, chunkBytes: limits.uploadChunkBytes,
+    expiresAt: upload.expires_at, expired: upload.expires_at !== null && upload.expires_at <= Date.now() };
+}
+
+export async function getUpload(_request: Request, env: Env, caller: Caller, uploadId: string): Promise<Response> {
+  const upload = await env.DB.prepare("SELECT * FROM uploads WHERE id = ? AND user_id = ?").bind(uploadId,caller.userId).first<UploadRow>();
+  if (!upload) throw new ApiError("not_found", "This attachment is no longer available.");
+  return json(uploadState(upload));
+}
 
 export async function startUpload(request: Request, env: Env, caller: Caller): Promise<Response> {
   requireUploadsAllowed(caller);
@@ -46,20 +64,42 @@ export async function startUpload(request: Request, env: Env, caller: Caller): P
     throw new ApiError("too_large", `That file is ${sizeText(body.size)}. Files can be up to ${sizeText(limits.uploadMaxBytes)}.`);
   }
 
-  const stale = await env.DB.prepare("SELECT id, parts FROM uploads WHERE user_id = ? AND status = 'pending'")
-    .bind(caller.userId)
-    .all<{ id: string; parts: number }>();
-  for (const old of stale.results) await discardParts(env, old.id, old.parts);
+  const operation = await operationFor(request,"startUpload",{name,size:body.size});
+  const replay = async (): Promise<Response | null> => {
+    const earlier = await completedOperation(env,caller,operation);
+    if (!earlier) return null;
+    const upload = await env.DB.prepare("SELECT * FROM uploads WHERE id = ? AND user_id = ?").bind(earlier,caller.userId).first<UploadRow>();
+    if (!upload || !["pending","complete"].includes(upload.status) || upload.expires_at !== null && upload.expires_at <= Date.now()) {
+      throw new ApiError("conflict", "This earlier attachment is no longer uploadable. It has not been recreated. Choose the file again as a new attachment if needed.");
+    }
+    return json({...uploadState(upload),repeated:true});
+  };
+  const earlier = await replay();
+  if (earlier) return earlier;
+
   const id = newId();
   const parts = Math.ceil(body.size / limits.uploadChunkBytes);
   const now = Date.now();
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM uploads WHERE user_id = ? AND status = 'pending'").bind(caller.userId),
-    env.DB.prepare(
-      "INSERT INTO uploads (id, user_id, name, extension, size, parts, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
-    ).bind(id, caller.userId, name, extension, body.size, parts, now, now + limits.uploadPendingMs),
-  ]);
-  return json({ uploadId: id, parts, chunkBytes: limits.uploadChunkBytes }, 201);
+  const admitted = env.DB.prepare(`INSERT INTO uploads (id, user_id, name, extension, size, parts, status, created_at, expires_at)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8
+    WHERE (SELECT COUNT(*) FROM uploads WHERE user_id = ?2 AND reserved = 1) < ?9
+      AND (SELECT COALESCE(SUM(size),0) FROM uploads WHERE user_id = ?2 AND reserved = 1) + ?5 <= ?10`)
+    .bind(id, caller.userId, name, extension, body.size, parts, now, now + limits.uploadPendingMs, limits.uploadOutstandingCount, limits.uploadOutstandingBytes);
+  const guard = newId();
+  try {
+    await env.DB.batch([
+      admitted,
+      env.DB.prepare("INSERT INTO mutation_guards(id,ok) VALUES(?,CASE WHEN changes() = 1 THEN 1 ELSE 0 END)").bind(guard),
+      ...(operation ? [recordOperation(env,caller,operation,id)] : []),
+      env.DB.prepare("DELETE FROM mutation_guards WHERE id = ?").bind(guard),
+    ]);
+  } catch (error) {
+    const recovered = await replay();
+    if (recovered) return recovered;
+    if (String(error).includes("mutation_allowed")) throw new ApiError("limit_reached", "You have too many outstanding attachments. Submit or cancel one, or wait for expired uploads to be removed.");
+    throw error;
+  }
+  return json({ uploadId: id, parts, chunkBytes: limits.uploadChunkBytes, received: 0, status: "pending", name, size: body.size, expiresAt: now + limits.uploadPendingMs, expired: false }, 201);
 }
 
 function decodeBase64(text: string): Uint8Array {
@@ -79,7 +119,7 @@ export async function putPart(request: Request, env: Env, caller: Caller, upload
   requireUploadsAllowed(caller);
   const part = Number(rawPart);
   const upload = await env.DB.prepare("SELECT * FROM uploads WHERE id = ? AND user_id = ?").bind(uploadId, caller.userId).first<UploadRow>();
-  if (!upload || upload.status !== "pending") throw new ApiError("not_found", "That upload expired. Attach the file again.");
+  if (!upload || upload.status !== "pending" || (upload.expires_at !== null && upload.expires_at <= Date.now())) throw new ApiError("not_found", "That upload expired. Attach the file again.");
   if (part !== upload.received) throw new ApiError("bad_request", `Send part ${upload.received} next.`);
   const body = await readBody(request, limits.uploadChunkBodyBytes);
   if (typeof body.data !== "string") throw new ApiError("bad_request", "data is missing.");
@@ -87,15 +127,25 @@ export async function putPart(request: Request, env: Env, caller: Caller, upload
   const last = part === upload.parts - 1;
   const expected = last ? upload.size - limits.uploadChunkBytes * part : limits.uploadChunkBytes;
   if (bytes.length !== expected) throw new ApiError("bad_request", "That part is the wrong size. Attach the file again.");
-  await env.UPLOADS.put(partKey(uploadId, part), bytes);
+  const token = newId();
+  const leased = await env.DB.prepare(`UPDATE uploads SET processing_token = ?, processing_until = ?
+    WHERE id = ? AND status = 'pending' AND received = ? AND expires_at > ? AND (processing_until IS NULL OR processing_until < ?)`)
+    .bind(token, Date.now() + limits.uploadLeaseMs, uploadId, part, Date.now(), Date.now()).run();
+  if (leased.meta.changes !== 1) throw new ApiError("conflict", "This upload is busy or expired. Check its status before retrying.");
+  try {
+    await env.UPLOADS.put(partKey(uploadId, part), bytes);
   const done = await env.DB.prepare(
-    `UPDATE uploads SET received = received + 1, status = CASE WHEN received + 1 = parts THEN 'complete' ELSE status END
-      WHERE id = ? AND received = ?`,
+    `UPDATE uploads SET received = received + 1, status = CASE WHEN received + 1 = parts THEN 'complete' ELSE status END,
+      processing_token = NULL, processing_until = NULL WHERE id = ? AND received = ? AND processing_token = ? AND status = 'pending'`,
   )
-    .bind(uploadId, part)
+    .bind(uploadId, part, token)
     .run();
   if (done.meta.changes !== 1) throw new ApiError("conflict", "That part was already sent.");
   return json({ received: part + 1, parts: upload.parts, complete: last });
+  } finally {
+    await env.DB.prepare("UPDATE uploads SET processing_token = NULL, processing_until = NULL WHERE id = ? AND processing_token = ?")
+      .bind(uploadId, token).run();
+  }
 }
 
 export async function discardParts(env: Env, id: string, parts: number): Promise<void> {
@@ -131,6 +181,13 @@ export function headerMatches(extension: string, bytes: Uint8Array): boolean {
 }
 
 export async function assemble(env: Env, upload: UploadRow): Promise<Uint8Array> {
+  const existing = await env.UPLOADS.get(fileKey(upload.id));
+  if (existing) {
+    const bytes = new Uint8Array(await existing.arrayBuffer());
+    if (bytes.length !== upload.size || !headerMatches(upload.extension, bytes)) throw new ApiError("bad_request", "The attachment could not be verified.");
+    await discardParts(env, upload.id, upload.parts);
+    return bytes;
+  }
   const bytes = new Uint8Array(upload.size);
   let offset = 0;
   for (let part = 0; part < upload.parts; part++) {
@@ -153,8 +210,13 @@ export async function assemble(env: Env, upload: UploadRow): Promise<Uint8Array>
 export async function cancelUpload(_request: Request, env: Env, caller: Caller, uploadId: string): Promise<Response> {
   const upload = await env.DB.prepare("SELECT * FROM uploads WHERE id = ? AND user_id = ?").bind(uploadId, caller.userId).first<UploadRow>();
   if (upload && (upload.status === "pending" || upload.status === "complete")) {
+    const claim = await env.DB.prepare("UPDATE uploads SET status = 'deleting', processing_until = ? WHERE id = ? AND status IN ('pending','complete') AND (processing_until IS NULL OR processing_until < ?)")
+      .bind(Date.now() + limits.uploadLeaseMs, uploadId, Date.now()).run();
+    if (claim.meta.changes !== 1) throw new ApiError("conflict", "The attachment is busy. Try cancelling again shortly.");
     await discardParts(env, upload.id, upload.parts);
-    await env.DB.prepare("DELETE FROM uploads WHERE id = ?").bind(uploadId).run();
+    await env.UPLOADS.delete(fileKey(upload.id));
+    await env.DB.prepare("UPDATE uploads SET status = 'rejected', reserved = 0, processing_until = NULL, expires_at = ?, cleanup_after = ? WHERE id = ?")
+      .bind(Date.now() + 24 * 3_600_000, Date.now() + 24 * 3_600_000, uploadId).run();
   }
   return json({ removed: true });
 }

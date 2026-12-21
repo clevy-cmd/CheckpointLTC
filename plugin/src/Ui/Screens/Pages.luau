@@ -17,6 +17,23 @@ local Time = require(script.Parent.Parent.Parent.Core.Time)
 
 local Pages = {}
 
+local function taskSignature(item: any): string
+	local values = {
+		item.id,
+		tostring(item.version or 0),
+		tostring(item.done),
+		tostring(item.dueAt or 0),
+		item.listTitle or "",
+		item.label or "",
+		tostring(item.priority or 0),
+		item.text or "",
+	}
+	for index, value in values do
+		values[index] = tostring(#value) .. ":" .. value
+	end
+	return table.concat(values, "|")
+end
+
 type Builder = (state: Store.State, add: (GuiObject, any) -> (), maid: Maid.Maid) -> ()
 
 local cardLayouts: { [Instance]: (number, number?) -> number } = setmetatable({}, { __mode = "k" }) :: any
@@ -86,6 +103,7 @@ local function card(
 	onOpen: (() -> ())?
 ): Frame
 	local frame = Kit.surface("card", {}, {})
+	Kit.separator({ Position = UDim2.new(0.03, 0, 1, -1), Size = UDim2.new(0.94, 0, 0, 1), Parent = frame })
 	local textShare = if #buttons > 0 then 0.62 else 0.96
 	local title = Kit.label({ text = titleText, role = "body", wrap = true })
 	title.Parent = frame
@@ -157,7 +175,7 @@ function Pages.myTasks(ctx: any): any
 		function(state)
 			local parts = {}
 			for _, item in state.myTasks or {} do
-				table.insert(parts, item.id .. tostring(item.done) .. (item.dueAt or 0))
+				table.insert(parts, taskSignature(item))
 			end
 			return (if state.myTasks then "y" else "n") .. table.concat(parts, ",")
 		end,
@@ -665,6 +683,7 @@ end
 
 function Pages.search(ctx: any): any
 	local query = ""
+	local inputSerial = 0
 	local view = page(
 		ctx,
 		"Search",
@@ -673,7 +692,7 @@ function Pages.search(ctx: any): any
 		function(state)
 			local parts = { state.searchQuery }
 			for _, item in state.searchResults or {} do
-				table.insert(parts, item.id)
+				table.insert(parts, taskSignature(item))
 			end
 			return table.concat(parts, ",")
 		end,
@@ -697,14 +716,15 @@ function Pages.search(ctx: any): any
 				Actions.search(query, nil)
 			end))
 			maid:give(input:GetPropertyChangedSignal("Text"):Connect(function()
-				if #input.Text >= 2 then
-					query = input.Text
-					task.delay(0.4, function()
-						if query == input.Text then
-							Actions.search(query, nil)
-						end
-					end)
-				end
+				query = input.Text
+				inputSerial += 1
+				local serial = inputSerial
+				local text = query
+				task.delay(0.4, function()
+					if serial == inputSerial and input.Parent and text == input.Text then
+						Actions.search(text, nil)
+					end
+				end)
 			end))
 			Controls.button({
 				text = "Search",

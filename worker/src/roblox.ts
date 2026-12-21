@@ -8,7 +8,10 @@ interface RobloxUser {
   description: string;
 }
 
-export async function getRobloxUser(userId: number): Promise<RobloxUser | null> {
+export async function getRobloxUser(userId: number, localFixture = false): Promise<RobloxUser | null> {
+  // Reserved missing-user fixture, used only by isolated local tests.
+  if (localFixture && userId === 9_999_999_999_999) return null;
+  if (localFixture) return { id: userId, name: `user${userId}`, displayName: `User ${userId}`, description: "Local test fixture" };
   let response: Response | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {

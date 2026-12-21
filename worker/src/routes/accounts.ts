@@ -13,7 +13,7 @@ export async function register(request: Request, env: Env): Promise<Response> {
     throw new ApiError("verification_required", "Log in with Roblox from the plugin.");
   }
 
-  const profile = await getRobloxUser(userId);
+  const profile = await getRobloxUser(userId, env.environmentName === "local");
   if (!profile) throw new ApiError("bad_request", "That Roblox account does not exist.");
 
   const key = newKey();

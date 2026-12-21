@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const base = process.env.apiUrl ?? "http://127.0.0.1:8787";
+const origin = new URL(base);
+if(origin.protocol!=="http:" || !["localhost","127.0.0.1"].includes(origin.hostname) || origin.pathname!=="/") throw new Error("Permission fixtures require an isolated loopback Worker. Use npm run test:local.");
 const ids = { owner: 1, editor: 156, assignee: 261, viewer: 16, stranger: 18 };
 
 let passed = 0;
@@ -217,8 +219,8 @@ check("upload ban blocks uploads", uploadBanned.data.uploads === "blocked");
 ban("set", ids.viewer, "full", "permission test full ban");
 const fullBanned = await call(u.viewer, "GET", "/v1/lists");
 check(
-  "full ban is refused with the Terms of Service message",
-  fullBanned.status === 403 && fullBanned.data.error.code === "banned" && fullBanned.data.error.message.includes("Terms of Service"),
+  "full ban immediately revokes the plugin session",
+  fullBanned.status === 401 && fullBanned.data.error.code === "unauthorized",
   JSON.stringify(fullBanned.data),
 );
 check("full ban blocks every route", (await call(u.viewer, "GET", "/v1/me")).status !== 200);
@@ -229,6 +231,13 @@ check(
 );
 ban("lift", ids.viewer);
 check("lifting keeps the old key dead, they log in again (401)", (await call(u.viewer, "GET", "/v1/lists")).status === 401);
+// Do not send a request while banned. The old key should stay revoked
+// even if the device was offline until after the ban was lifted.
+const idle = await register(2);
+ban("set", 2, "full", "idle device regression");
+ban("lift", 2);
+check("idle device stays revoked after a ban is lifted", (await call(idle, "GET", "/v1/lists")).status === 401);
+
 
 console.log("\nSign out");
 check("sign out this device", (await call(u.stranger, "DELETE", "/v1/session")).status === 200);

@@ -215,6 +215,14 @@ local function render(level: Level)
 			})
 			continue
 		end
+		if index > 1 and not items[index - 1].divider then
+			Kit.separator({
+				Position = UDim2.fromOffset(pad * 2, 0),
+				Size = UDim2.new(1, -pad * 4, 0, 1),
+				ZIndex = z + 4,
+				Parent = row,
+			})
+		end
 		local face = Kit.surface("hover", {
 			Position = UDim2.fromScale(pad / width, 0),
 			Size = UDim2.fromScale(1 - pad * 2 / width, 1),

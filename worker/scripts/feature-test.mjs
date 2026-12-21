@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const base = process.env.apiUrl ?? "http://127.0.0.1:8787";
+const origin = new URL(base);
+if(origin.protocol!=="http:" || !["localhost","127.0.0.1"].includes(origin.hostname) || origin.pathname!=="/") throw new Error("Feature fixtures require an isolated loopback Worker. Use npm run test:local.");
 const reviewPassword = process.env.reviewPassword ?? "testpass";
 const ids = { owner: 1, editor: 156, admin: 261, viewer: 16, stranger: 18, helper: 2 };
 
@@ -71,10 +73,15 @@ for (const [name, id] of Object.entries(ids)) u[name] = await register(id);
 console.log("Lists, templates and roles");
 const templates = await call(u.owner, "GET", "/v1/templates");
 check("templates listed", templates.status === 200 && templates.data.templates.some((t) => t.key === "launch"));
-const launch = await call(u.owner, "POST", "/v1/lists", { template: "launch" });
+const launchOperation = "plugin:feature-launch-operation";
+const launch = await call(u.owner, "POST", "/v1/lists", { template: "launch" }, {"x-checkpoint-operation":launchOperation});
 check("template list created with tasks", launch.status === 201 && launch.data.items.length === 12, launch.data?.items?.length);
 check("template tasks keep sections", launch.data.items[0].section === "Gameplay");
 const listId = launch.data.list.id;
+const recoveredLaunch = await call(u.owner,"GET",`/v1/operations/${encodeURIComponent(launchOperation)}`);
+check("URL-encoded plugin operation recovers its committed list", recoveredLaunch.status === 200 && recoveredLaunch.data.state === "complete" && recoveredLaunch.data.listId === listId,recoveredLaunch.data);
+const foreignLaunch = await call(u.stranger,"GET",`/v1/operations/${encodeURIComponent(launchOperation)}`);
+check("operation recovery remains account-bound over HTTP",foreignLaunch.status === 200 && foreignLaunch.data.state === "unknown",foreignLaunch.data);
 check("owner name comes from Roblox", launch.data.list.owner.name !== null, launch.data.list.owner);
 check("admin added", (await call(u.owner, "PUT", `/v1/lists/${listId}/members/${ids.admin}`, { role: "admin" })).status === 200);
 check("editor added", (await call(u.owner, "PUT", `/v1/lists/${listId}/members/${ids.editor}`, { role: "editor" })).status === 200);
@@ -278,13 +285,15 @@ check("poll rejects a bad since", (await call(u.owner, "POST", "/v1/poll", { lis
 console.log("\nTrash, undo and archive");
 const deleted = await call(u.editor, "DELETE", `/v1/items/${third.id}`);
 check("delete goes to trash", deleted.status === 200 && deleted.data.restorableUntil > Date.now());
+check("delete acknowledges the list revision", deleted.data.listId === listId && Number.isSafeInteger(deleted.data.revision));
 check("trash lists it", (await call(u.editor, "GET", "/v1/trash")).data.items.some((i) => i.id === third.id));
 check("restore from trash", (await call(u.editor, "POST", `/v1/items/${third.id}/restore`)).status === 200);
 await call(u.editor, "PATCH", `/v1/items/${third.id}`, { text: "Typo here" });
 const undone = await call(u.editor, "POST", `/v1/lists/${listId}/undo`);
 check("undo reverts my last edit", undone.status === 200 && undone.data.items.find((i) => i.id === third.id).text !== "Typo here", undone.data?.items?.find?.((i) => i.id === third.id));
 const undoneAgain = await call(u.editor, "POST", `/v1/lists/${listId}/undo`);
-check("undo again goes one step further back", undoneAgain.status === 200);
+check("undo refuses an obsolete deletion after explicit restore", undoneAgain.status === 409);
+check("refused undo keeps the restored task", (await call(u.editor, "GET", `/v1/lists/${listId}`)).data.items.some((item) => item.id === third.id));
 check("viewer cannot undo (403)", (await call(u.viewer, "POST", `/v1/lists/${listId}/undo`)).status === 403);
 check("owner archives", (await call(u.owner, "PATCH", `/v1/lists/${listId}`, { archived: true })).status === 200);
 check("archived list refuses edits (403)", (await call(u.editor, "POST", `/v1/lists/${listId}/items`, { text: "x" })).status === 403);
@@ -323,6 +332,36 @@ const jsonImport = await call(u.stranger, "POST", "/v1/lists/import", { format: 
 check("json import works", jsonImport.status === 201 && jsonImport.data.items.length === 13);
 check("bad json import refused", (await call(u.stranger, "POST", "/v1/lists/import", { format: "json", content: "{nope" })).status === 400);
 check("expired export token refused", (await fetch(`${base}/export/${"a".repeat(43)}`)).status === 410);
+
+console.log("\nMaximum-size import/export round trips");
+const capacityItems = Array.from({ length: 500 }, (_, n) => ({
+  text: `Task ${n} 漢字 🚀 ${'"\\'.repeat(80)}`,
+  notes: `${'漢字🚀"\\'.repeat(200)}\nsecond line ${n}`,
+  section: `Section ${Math.floor(n / 100)}`,
+  done: n % 3 === 0, priority: n % 4, label: n % 2 ? "Bug" : null,
+  dueAt: null,
+}));
+const capacityFile = JSON.stringify({ title: "Capacity 漢字 🚀", items: capacityItems });
+check("capacity fixture exercises a large UTF-8 escaped request", Buffer.byteLength(capacityFile) > 1024 * 1024 && Buffer.byteLength(capacityFile) < 4 * 1024 * 1024);
+const capacity = await call(u.helper, "POST", "/v1/lists/import", { format: "json", content: capacityFile });
+check("500-task escaped Unicode JSON imports atomically", capacity.status === 201 && capacity.data.items.length === 500, {status:capacity.status,count:capacity.data?.items?.length});
+if (capacity.status === 201) {
+  for (const format of ["json", "md"]) {
+    const link = await call(u.helper,"POST",`/v1/lists/${capacity.data.list.id}/export`,{format});
+    if(link.status !== 200) { check(`${format} capacity export link`,false,link.status); continue; }
+    const downloaded = await fetch(base + new URL(link.data.url).pathname);
+    const content = await downloaded.text();
+    const roundTrip = await call(u.helper,"POST","/v1/lists/import",{format,content});
+    check(`${format} 500-task round trip preserves every field`,downloaded.ok && roundTrip.status === 201 && roundTrip.data.items.length === 500 && roundTrip.data.items.every((item,n) => Object.entries(capacityItems[n]).every(([key,value])=>item[key]===value)),{status:roundTrip.status,count:roundTrip.data?.items?.length});
+  }
+  const full = await call(u.helper,"POST",`/v1/lists/${capacity.data.list.id}/items`,{text:"Task 501"});
+  const unchanged = await call(u.helper,"GET",`/v1/lists/${capacity.data.list.id}`);
+  check("full-list admission rejects task 501 without corrupting the 500 tasks",full.status === 422 && unchanged.data.items.length === 500,{status:full.status,count:unchanged.data?.items?.length});
+}
+const tooMany = await call(u.helper,"POST","/v1/lists/import",{format:"json",content:JSON.stringify({items:[...capacityItems,capacityItems[0]]})});
+check("501-task import is rejected before creating a partial list",tooMany.status === 422,tooMany.status);
+const oversized = await call(u.helper,"POST","/v1/lists/import",{format:"md",content:"x".repeat(4*1024*1024+1)});
+check("import file limit is enforced on decoded UTF-8 content",oversized.status === 413,oversized.status);
 
 console.log("\nPreferences");
 check("defaults come back", (await call(u.owner, "GET", "/v1/preferences")).data.preferences.showHints === true);
@@ -391,7 +430,7 @@ const heldThree = await call(u.helper, "POST", "/v1/submissions", { kind: "bug",
 const severePath = new URL(heldThree.data.reviewUrl).pathname;
 await fetch(base + severePath, { method: "POST", body: new URLSearchParams({ password: reviewPassword, action: "illegal" }) });
 const bannedCall = await call(u.helper, "GET", "/v1/lists");
-check("illegal content means full ban", bannedCall.status === 403 && bannedCall.data.error.code === "banned");
+check("illegal content immediately revokes plugin sessions", bannedCall.status === 401 && bannedCall.data.error.code === "unauthorized");
 check("evidence kept, review page still shows it", (await fetch(base + severePath)).status === 200);
 ban("lift", ids.helper);
 

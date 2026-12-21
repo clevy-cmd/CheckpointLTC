@@ -29,10 +29,12 @@ function Auth.getSetting(key: string): any
 	return if ok then value else nil
 end
 
-function Auth.setSetting(key: string, value: any)
-	if pluginRef then
-		pcall(pluginRef.SetSetting, pluginRef, Config.settingPrefix .. key, value)
+function Auth.setSetting(key: string, value: any): boolean
+	if not pluginRef then
+		return false
 	end
+	local ok = pcall(pluginRef.SetSetting, pluginRef, Config.settingPrefix .. key, value)
+	return ok
 end
 
 function Auth.loadKey(userId: number): string?

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Env } from "../env";
-import { ApiError } from "../http";
+import { ApiError, databaseError } from "../http";
 import { hashKey, newId } from "../crypto";
 import { downloadExport } from "../routes/lists";
 import { limits } from "../config";
@@ -10,6 +10,7 @@ import { audit, connectionCaller, grantedScopes, publicConnection } from "./auth
 import { requirePermission } from "./permissions";
 import { authorizeTargets, define, payload, tools, type Args, type Tool } from "./tools";
 import { accountBudgets, budgets, day, type McpCaller } from "./types";
+import { cleanUnusedClients } from "./OAuthStore";
 
 const id = z.string().regex(/^[a-z0-9]{6,32}$/);
 const text = z.string().max(240);
@@ -87,8 +88,9 @@ async function sanitize(env: Env, caller: McpCaller, tool: Tool, data: any, args
     data.usage.lists = data.usage.lists.filter((entry: any) => allow(entry.id));
     data.usage.listsOwned = data.usage.lists.length;
   }
-  if (["getMyTasks", "search"].includes(tool.name)) {
-    const resultLimit = tool.name === "search" ? limits.searchMaxResults : limits.myTasksMaxResults;
+  if (tool.name === "search") return walk(data);
+  if (tool.name === "getMyTasks") {
+    const resultLimit = limits.myTasksMaxResults;
     const mayHaveMore = (data.items?.length || 0) >= resultLimit;
     return { ...walk(data), resultLimit, mayHaveMore, nextOffset: mayHaveMore ? (args.offset || 0) + resultLimit : null };
   }
@@ -97,15 +99,20 @@ async function sanitize(env: Env, caller: McpCaller, tool: Tool, data: any, args
 
 async function queueStudio(env: Env, caller: McpCaller, tool: Tool, args: Args) {
   const runtime = await env.DB.prepare(
-    "SELECT r.* FROM mcp_runtimes r JOIN mcp_pairings p ON p.runtime_id = r.id JOIN sessions s ON s.id = r.session_id WHERE r.id = ? AND r.user_id = ? AND p.connection_id = ? AND r.paused = 0 AND r.last_seen_at > ?",
-  ).bind(args.studioSessionId, caller.userId, caller.connection.id, Date.now() - 15_000).first<{ id: string; place_id: number }>();
+    "SELECT r.* FROM mcp_runtimes r JOIN mcp_pairings p ON p.runtime_id = r.id JOIN sessions s ON s.id = r.session_id WHERE r.id = ? AND r.user_id = ? AND p.connection_id = ? AND r.paused = 0",
+  ).bind(args.studioSessionId, caller.userId, caller.connection.id).first<{ id: string; place_id: number; session_id: string; last_seen_at: number }>();
   if (!runtime) throw new ApiError("unavailable", "The paired Studio session is disconnected or paused.");
+  if (runtime.last_seen_at <= Date.now() - 15_000 && !await coordinator(env, caller.userId).runtimeOnline(runtime.id, runtime.session_id)) {
+    throw new ApiError("unavailable", "The paired Studio session is disconnected or paused.");
+  }
   const commandId = newId();
   const now = Date.now();
   const result = await env.DB.prepare(
     "INSERT INTO mcp_commands SELECT ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, ?, ?, ? WHERE (SELECT COUNT(*) FROM mcp_commands WHERE user_id = ? AND status = 'queued' AND expires_at > ?) < 20",
   ).bind(commandId, caller.userId, caller.connection.id, runtime.id, runtime.place_id, tool.name, JSON.stringify(payload(args, ["studioSessionId"])), now, now + 60_000, args.requestId || commandId, caller.userId, now).run();
   if (!result.meta.changes) throw new ApiError("rate_limited", "Your Studio command queue is full.");
+  // Save the command before sending hints. Reconnecting checks the queue again.
+  await coordinator(env, caller.userId).hintRuntime(runtime.id).catch(() => undefined);
   return { commandId, status: "queued", expiresAt: now + 60_000 };
 }
 
@@ -146,12 +153,18 @@ export async function invoke(env: Env, caller: McpCaller, name: string, raw: unk
   }
   if (name === "createGameKey" && !env.TOKEN_KEY) throw new ApiError("unavailable", "Secret delivery is not configured.");
   const receiptFingerprint = await hashKey(canonical({ name, args: payload(args) }));
+  let recoveringCommitted = false;
   if (tool.write) {
     const existing = await env.DB.prepare("SELECT fingerprint, status, result FROM mcp_receipts WHERE connection_id = ? AND receipt = ?").bind(caller.connection.id, args.requestId).first<{ fingerprint: string; status: string; result: string | null }>();
     if (existing) {
       if (existing.fingerprint !== receiptFingerprint) throw new ApiError("conflict", "This requestId was used for different arguments.");
       if (existing.result) return JSON.parse(existing.result);
-      throw new ApiError("conflict", "This action is executing or its outcome is uncertain. Do not repeat it with a different requestId.");
+      if (["createList", "importList", "duplicateList"].includes(name)) {
+        const saved = await env.DB.prepare("SELECT resource_id FROM business_operations WHERE user_id = ? AND operation_key = ?")
+          .bind(caller.userId, `mcp:${caller.connection.id}:${await hashKey(args.requestId)}`).first();
+        recoveringCommitted = Boolean(saved);
+      }
+      if (!recoveringCommitted) throw new ApiError("conflict", "This action is executing or its outcome is uncertain. Do not repeat it with a different requestId.");
     }
   }
   let records = tool.write ? Math.max(1, (args.items?.length || 0) + (args.lists?.length || 0) + (args.ids?.length || 0), args.parts?.length || 0) : 0;
@@ -159,7 +172,7 @@ export async function invoke(env: Env, caller: McpCaller, name: string, raw: unk
   const gate = await coordinator(env, caller.userId).take(budgets(caller.connection.id, tool.heavy, records), caller.connection.id);
   if (!gate.ok) throw new ApiError("rate_limited", `${gate.blocked.label} limit reached.`, { retryAfterMs: gate.blocked.retryAfterMs });
   try {
-    if (tool.write) {
+    if (tool.write && !recoveringCommitted) {
       const inserted = await env.DB.prepare("INSERT OR IGNORE INTO mcp_receipts VALUES (?, ?, ?, 'executing', NULL, ?)").bind(caller.connection.id, args.requestId, receiptFingerprint, Date.now()).run();
       if (!inserted.meta.changes) throw new ApiError("conflict", "This action is already executing.");
     }
@@ -170,19 +183,29 @@ export async function invoke(env: Env, caller: McpCaller, name: string, raw: unk
     args.actingUserId = caller.userId;
     const result = tool.studio ? await queueStudio(env, caller, tool, args) : await sanitize(env, caller, tool, await tool.run!(args, env, caller), args);
     if (["createList", "importList", "duplicateList"].includes(name) && caller.connection.list_ids !== null && (result as any)?.list?.id) {
-      const listIds = JSON.parse(caller.connection.list_ids) as string[];
-      listIds.push((result as any).list.id);
-      await env.DB.prepare("UPDATE mcp_connections SET list_ids = ? WHERE id = ? AND revoked_at IS NULL").bind(JSON.stringify(listIds), caller.connection.id).run();
+      const createdId = (result as any).list.id;
+      await env.DB.prepare(`UPDATE mcp_connections SET list_ids = CASE
+        WHEN list_ids IS NULL THEN NULL
+        WHEN EXISTS (SELECT 1 FROM json_each(list_ids) WHERE value = ?1) THEN list_ids
+        ELSE json_insert(list_ids, '$[#]', ?1) END WHERE id = ?2 AND revoked_at IS NULL`)
+        .bind(createdId, caller.connection.id).run();
     }
     if (tool.write) await env.DB.prepare("UPDATE mcp_receipts SET status = 'succeeded', result = ? WHERE connection_id = ? AND receipt = ?").bind(JSON.stringify(result), caller.connection.id, args.requestId).run();
     await audit(env, caller, caller.connection.id, name, "succeeded");
     return result;
   } catch (error) {
-    await audit(env, caller, caller.connection.id, name, error instanceof ApiError ? error.code : "internal");
-    throw error;
+    const known = databaseError(error);
+    await audit(env, caller, caller.connection.id, name, known?.code ?? "internal");
+    throw known ?? error;
   } finally {
     if (gate.lease) await coordinator(env, caller.userId).release(gate.lease);
   }
+}
+
+export async function notifyConnectionRuntimes(env: Env, userId: number, connectionId: string) {
+  const runtimes = await env.DB.prepare("SELECT r.id FROM mcp_pairings p JOIN mcp_runtimes r ON r.id = p.runtime_id WHERE p.connection_id = ? AND r.user_id = ?")
+    .bind(connectionId,userId).all<{id:string}>();
+  await Promise.all(runtimes.results.map(row => coordinator(env,userId).hintRuntime(row.id).catch(() => undefined)));
 }
 
 export async function revoke(env: Env, userId: number, connectionId: string) {
@@ -191,6 +214,7 @@ export async function revoke(env: Env, userId: number, connectionId: string) {
     env.DB.prepare("UPDATE mcp_commands SET status = 'cancelled' WHERE connection_id = ? AND user_id = ? AND status = 'queued'").bind(connectionId, userId),
     env.DB.prepare("UPDATE mcp_approvals SET status = 'denied' WHERE connection_id = ? AND user_id = ? AND status IN ('pending', 'approved')").bind(connectionId, userId),
   ]);
+  await notifyConnectionRuntimes(env,userId,connectionId);
 }
 
 export async function cleanMcp(env: Env) {
@@ -206,4 +230,5 @@ export async function cleanMcp(env: Env) {
     env.DB.prepare("DELETE FROM mcp_authorizations WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM mcp_approvals WHERE expires_at < ?").bind(now),
   ]);
+  await cleanUnusedClients(env);
 }

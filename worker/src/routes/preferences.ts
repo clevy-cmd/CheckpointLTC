@@ -67,18 +67,16 @@ export async function getPreferences(_request: Request, env: Env, caller: Caller
 
 export async function patchPreferences(request: Request, env: Env, caller: Caller): Promise<Response> {
   const body = await readBody(request);
-  const current = (await loadPreferences(env, caller.userId)) as Record<string, unknown>;
   for (const [key, value] of Object.entries(body)) {
     const rule = rules[key as keyof Preferences];
     if (!rule) throw new ApiError("bad_request", `Unknown setting: ${key}.`);
     if (!rule(value)) throw new ApiError("bad_request", `That value is not allowed for ${key}.`);
-    current[key] = value;
   }
   await env.DB.prepare(
     `INSERT INTO preferences (user_id, data, updated_at) VALUES (?, ?, ?)
-     ON CONFLICT (user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
+     ON CONFLICT (user_id) DO UPDATE SET data = json_patch(preferences.data, excluded.data), updated_at = excluded.updated_at`,
   )
-    .bind(caller.userId, JSON.stringify(current), Date.now())
+    .bind(caller.userId, JSON.stringify(body), Date.now())
     .run();
-  return json({ preferences: current });
+  return json({ preferences: await loadPreferences(env, caller.userId) });
 }

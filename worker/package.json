@@ -10,11 +10,16 @@
     "db:migrate:remote": "wrangler d1 migrations apply checkpointltc --remote",
     "test:permissions": "node scripts/permission-test.mjs",
     "test:features": "node scripts/feature-test.mjs",
+    "test:mcp": "node scripts/mcp-test.mjs",
+    "test:regression": "node scripts/regression-test.mjs",
+    "test:local": "node scripts/run-local-tests.mjs",
+    "oauth:preflight": "node scripts/oauth-preflight.mjs",
     "ban": "node scripts/ban.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0",
-    "wrangler": "^4.166.0"
+    "wrangler": "^4.166.0",
+    "ws": "8.23.1"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.5.0",

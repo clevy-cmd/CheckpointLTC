@@ -4,7 +4,7 @@ local Config = require(script.Parent.Parent.Config)
 
 local Debounce = {}
 
-local busy: { [string]: boolean } = {}
+local busy: { [string]: any } = {}
 local lastRun: { [string]: number } = {}
 
 function Debounce.run(key: string, work: () -> (), cooldown: number?): boolean
@@ -13,11 +13,14 @@ function Debounce.run(key: string, work: () -> (), cooldown: number?): boolean
 	if busy[key] or (lastRun[key] and now - lastRun[key] < gap) then
 		return false
 	end
-	busy[key] = true
+	local owner = {}
+	busy[key] = owner
 	lastRun[key] = now
 	task.spawn(function()
 		local ok, err = pcall(work)
-		busy[key] = nil
+		if busy[key] == owner then
+			busy[key] = nil
+		end
 		if not ok then
 			warn("[CheckpointLTC]", key, err)
 		end
@@ -25,7 +28,7 @@ function Debounce.run(key: string, work: () -> (), cooldown: number?): boolean
 	return true
 end
 function Debounce.isBusy(key: string): boolean
-	return busy[key] == true
+	return busy[key] ~= nil
 end
 function Debounce.reset()
 	table.clear(busy)

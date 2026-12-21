@@ -45,6 +45,25 @@ function Kit.surface(token: string, props: Props?, children: { any }?): Frame
 	return frame
 end
 
+-- Used in update notes, menus and rows. This line is only decoration;
+-- it should not catch clicks or change the layout.
+function Kit.separator(props: Props?): Frame
+	local merged: Props = { Name = "ListSeparator", Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0.55 }
+	for key, value in props or {} do
+		merged[key] = value
+	end
+	local line = Kit.surface("dim", merged)
+	Kit.create("UIGradient", {
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		Parent = line,
+	})
+	return line
+end
+
 function Kit.padding(scale: number?): UIPadding
 	local s = UDim.new(scale or 0.05, 0)
 	return Kit.create("UIPadding", { PaddingTop = s, PaddingBottom = s, PaddingLeft = s, PaddingRight = s })

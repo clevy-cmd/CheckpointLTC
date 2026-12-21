@@ -21,6 +21,20 @@ local API_URL = "{{API_URL}}/v1/game/reports"
 local SECRET_NAME = "CheckpointLTC"
 local MAX_LENGTH = 500
 
+local function boundedText(text: string): string?
+	if not utf8.len(text) then
+		return nil
+	end
+	local units = 0
+	for offset, codepoint in utf8.codes(text) do
+		units += if codepoint > 0xffff then 2 else 1
+		if units > MAX_LENGTH then
+			return string.sub(text, 1, offset - 1)
+		end
+	end
+	return text
+end
+
 local ONE_REPORT_EVERY_SECONDS = 3600
 
 local Reports = {}
@@ -81,7 +95,10 @@ function Reports.submit(player: Player, kind: any, text: any): (boolean, string)
 	if type(text) ~= "string" then
 		return false, "Type something first."
 	end
-	text = string.sub(string.match(text, "^%s*(.-)%s*$") or "", 1, MAX_LENGTH)
+	text = boundedText(string.match(text, "^%s*(.-)%s*$") or "")
+	if text == nil then
+		return false, "That text contains an invalid character. Please type it again."
+	end
 	if text == "" then
 		return false, "Type something first."
 	end
@@ -100,18 +117,24 @@ function Reports.submit(player: Player, kind: any, text: any): (boolean, string)
 		release(player.UserId)
 		return false, "Could not check that text. Try again."
 	end
+	clean = boundedText(clean)
+	if not clean or clean == "" then
+		release(player.UserId)
+		return false, "Could not check that text. Try again."
+	end
+	local encoded, body = pcall(HttpService.JSONEncode, HttpService, {
+		kind = kind, text = clean, playerId = player.UserId, playerName = player.Name,
+		placeId = if game.PlaceId > 0 then game.PlaceId else nil, filtered = true,
+	})
+	if not encoded then
+		release(player.UserId)
+		return false, "Could not prepare that report. Try again."
+	end
 	local ok, response = pcall(HttpService.RequestAsync, HttpService, {
 		Url = API_URL,
 		Method = "POST",
 		Headers = { ["Content-Type"] = "application/json", ["X-Checkpoint-Key"] = key },
-		Body = HttpService:JSONEncode({
-			kind = kind,
-			text = clean,
-			playerId = player.UserId,
-			playerName = player.Name,
-			placeId = if game.PlaceId > 0 then game.PlaceId else nil,
-			filtered = true,
-		}),
+		Body = body,
 	})
 	if ok and response.Success then
 		return true, "Thanks, it was sent to the developers."
@@ -172,31 +195,87 @@ local function fill(source: string, values: { [string]: string }): string
 	end))
 end
 
-function ReportsModule.insert(gameKey: string): (boolean, string)
+local function sourceHash(source: string): string
+	local encoding = game:GetService("EncodingService")
+	local hash =
+		encoding:ComputeBufferHash(buffer.fromstring((string.gsub(source, "\r\n", "\n"))), Enum.HashAlgorithm.Sha256)
+	local encoded = buffer.tostring(encoding:Base64Encode(hash))
+	return (string.gsub(string.gsub(string.gsub(encoded, "%+", "-"), "/", "_"), "=", ""))
+end
+
+-- Recognize our older generated scripts by their hashes. A matching name
+-- alone is not enough to replace someone's custom script.
+local previousGenerated = {
+	["3eXEDM3zi4qAFrdliaLon3hMn99sp8K7_QLYaq-BULY"] = true,
+	["E1_pP-m0JjLNb7cgS8CaRF_mWGSDcyHIFzSKQpO857M"] = true,
+}
+
+function ReportsModule.insert(gameKey: string, dependencies: any?): (boolean, string)
 	if not string.match(gameKey, "^ltcg_[%w_%-]+$") then
 		return false, "That game key does not look right."
 	end
-	local domain = string.match(Config.apiBaseUrl, "^https?://([^/]+)") or Config.apiBaseUrl
-	local recording = ChangeHistoryService:TryBeginRecording("Insert CheckpointLTC reports")
+	local deps = dependencies or {}
+	local service = deps.ServerScriptService or ServerScriptService
+	local history = deps.ChangeHistoryService or ChangeHistoryService
+	local selection = deps.Selection or Selection
+	local folder = service:FindFirstChild("CheckpointLTC")
+	if folder and not folder:IsA("Folder") then
+		return false,
+			"CheckpointLTC already exists as a different instance type. Keep it safe and review the integration manually."
+	end
+	local existingModule = if folder then folder:FindFirstChild("CheckpointLTCReports") else nil
+	local existingLoader = if folder then folder:FindFirstChild("StartReports") else nil
+	if
+		existingModule and not existingModule:IsA("ModuleScript")
+		or existingLoader and not existingLoader:IsA("Script")
+	then
+		return false, "Existing report instances have unexpected types. They were left unchanged."
+	end
+	local newModuleSource = fill(moduleSource, { API_URL = Config.apiBaseUrl })
+	if existingModule then
+		local hash = sourceHash((existingModule :: any).Source)
+		if
+			hash ~= sourceHash(newModuleSource)
+			and not previousGenerated[hash]
+			and hash ~= existingModule:GetAttribute("CheckpointLTCGeneratedHash")
+		then
+			return false,
+				"Your CheckpointLTCReports module has custom changes. It was left unchanged. Back it up and merge the updated report logic manually."
+		end
+	end
+	local preserveLoader = false
+	if existingLoader then
+		local source = (existingLoader :: any).Source
+		local oldKey = string.match(source, 'gameKey%s*=%s*"([%w_%-]+)"')
+		preserveLoader = oldKey == nil or source ~= fill(loaderSource, { GAME_KEY = oldKey :: string })
+	end
+	local recording = history:TryBeginRecording("Insert CheckpointLTC reports")
 	local ok, problem = pcall(function()
-		local folder = ServerScriptService:FindFirstChild("CheckpointLTC") or Instance.new("Folder")
+		folder = folder or Instance.new("Folder")
 		folder.Name = "CheckpointLTC"
-		folder.Parent = ServerScriptService
+		folder.Parent = service
 		local module = folder:FindFirstChild("CheckpointLTCReports") or Instance.new("ModuleScript")
 		module.Name = "CheckpointLTCReports"
-		(module :: any).Source = fill(moduleSource, { API_URL = Config.apiBaseUrl })
+		(module :: any).Source = newModuleSource
+		module:SetAttribute("CheckpointLTCGeneratedHash", sourceHash(newModuleSource))
 		module.Parent = folder
 		local loader = folder:FindFirstChild("StartReports") or Instance.new("Script")
 		loader.Name = "StartReports"
-		(loader :: any).Source = fill(loaderSource, { GAME_KEY = gameKey, DOMAIN = domain })
+		if not preserveLoader then
+			(loader :: any).Source = fill(loaderSource, { GAME_KEY = gameKey })
+		end
 		loader.Parent = folder
-		Selection:Set({ loader })
+		selection:Set({ loader })
 	end)
 	if recording then
-		ChangeHistoryService:FinishRecording(
+		history:FinishRecording(
 			recording,
 			if ok then Enum.FinishRecordingOperation.Commit else Enum.FinishRecordingOperation.Cancel
 		)
+	end
+	if preserveLoader then
+		return true,
+			"Updated the generated reports module. Your custom StartReports was kept unchanged; update its game key or Secrets configuration manually."
 	end
 	if not ok then
 		return false,

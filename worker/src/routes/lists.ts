@@ -7,6 +7,7 @@ import * as v from "../validate";
 import { recordActivity } from "../activity";
 import { assigneesOf, itemJson, parseIdList, peopleStillOnList, type ItemRow } from "./items";
 import { usersById } from "../users";
+import { completedOperation, operationFor, recordOperation, type Operation } from "../operations";
 
 interface SummaryRow extends ListRow {
   role: Role;
@@ -48,14 +49,14 @@ export async function homePayload(env: Env, caller: Caller) {
   const [mine, assigned, opened] = await env.DB.batch<SummaryRow>([
     env.DB.prepare(
       `SELECT ${summaryColumns} FROM lists l
-        WHERE l.deleted_at IS NULL
+        WHERE l.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM list_removals r WHERE r.list_id = l.id AND r.user_id = ?1)
           AND (l.owner_id = ?1 OR EXISTS (SELECT 1 FROM members m WHERE m.list_id = l.id AND m.user_id = ?1))
         AND (?2 IS NULL OR l.id IN (SELECT value FROM json_each(?2)))
         ORDER BY l.updated_at DESC`,
     ).bind(caller.userId, caller.listScope ?? null),
     env.DB.prepare(
       `SELECT ${summaryColumns} FROM lists l
-        WHERE l.deleted_at IS NULL AND l.owner_id <> ?1
+        WHERE l.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM list_removals r WHERE r.list_id = l.id AND r.user_id = ?1) AND l.owner_id <> ?1
           AND NOT EXISTS (SELECT 1 FROM members m WHERE m.list_id = l.id AND m.user_id = ?1)
           AND (EXISTS (SELECT 1 FROM assignments a WHERE a.list_id = l.id AND a.user_id = ?1)
             OR EXISTS (SELECT 1 FROM item_assignees ia JOIN items i ON i.id = ia.item_id
@@ -66,7 +67,7 @@ export async function homePayload(env: Env, caller: Caller) {
     env.DB.prepare(
       `SELECT ${summaryColumns} FROM lists l
          JOIN visits vi ON vi.list_id = l.id AND vi.user_id = ?1
-        WHERE l.deleted_at IS NULL AND l.owner_id <> ?1
+        WHERE l.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM list_removals r WHERE r.list_id = l.id AND r.user_id = ?1) AND l.owner_id <> ?1
           AND NOT EXISTS (SELECT 1 FROM members m WHERE m.list_id = l.id AND m.user_id = ?1)
           AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.list_id = l.id AND a.user_id = ?1)
         AND (?2 IS NULL OR l.id IN (SELECT value FROM json_each(?2)))
@@ -99,47 +100,34 @@ interface SeedItem {
   dueAt?: number | null;
 }
 
-async function insertList(env: Env, caller: Caller, title: string, seed: SeedItem[], kind: "list.created" | "list.imported") {
+async function insertList(env: Env, caller: Caller, title: string, seed: SeedItem[], kind: "list.created" | "list.imported", operation?: Operation) {
+  const replay = await completedOperation(env, caller, operation);
+  if (replay) return replay;
+  await requireListRoom(env, caller.userId);
   const now = Date.now();
   const id = newId();
   for (let attempt = 0; attempt < 3; attempt++) {
-    const [result] = await env.DB.batch([
-      env.DB.prepare(
-        `INSERT OR IGNORE INTO lists (id, owner_id, title, share_code, revision, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, ?)`,
-      ).bind(id, caller.userId, title, newShareCode(), now, now),
-      ...recordActivity(env, { listId: id, actorId: caller.userId, kind, data: { title, items: seed.length }, onlyIfChanged: true }),
-    ]);
-    if (result.meta.changes === 1) break;
-    if (attempt === 2) throw new ApiError("internal", "Could not create the list. Try again.");
+    const statements = [
+      ...(operation ? [recordOperation(env, caller, operation, id)] : []),
+      env.DB.prepare(`INSERT INTO lists (id, owner_id, title, share_code, revision, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)`)
+        .bind(id, caller.userId, title, newShareCode(), now, now),
+      ...seed.map((item, index) => env.DB.prepare(
+        `INSERT INTO items (id, list_id, text, done, position, version, priority, due_at, label, section, notes, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(newId(), id, item.text, item.done ? 1 : 0, index + 1, item.priority ?? 0, item.dueAt ?? null, item.label ?? null, item.section ?? null, item.notes ?? null, caller.userId, caller.userId, now, now)),
+      ...recordActivity(env, { listId: id, actorId: caller.userId, kind, data: { title, items: seed.length } }),
+    ];
+    try {
+      await env.DB.batch(statements);
+      return id;
+    } catch (error) {
+      const committed = await completedOperation(env, caller, operation);
+      if (committed) return committed;
+      if (attempt < 2 && String(error).includes("lists.share_code")) continue;
+      throw error;
+    }
   }
-  for (let start = 0; start < seed.length; start += 50) {
-    await env.DB.batch(
-      seed.slice(start, start + 50).map((s, offset) =>
-        env.DB.prepare(
-          `INSERT INTO items (id, list_id, text, done, position, version, priority, due_at, label, section, notes,
-                              created_by, updated_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(
-          newId(),
-          id,
-          s.text,
-          s.done ? 1 : 0,
-          start + offset + 1,
-          s.priority ?? 0,
-          s.dueAt ?? null,
-          s.label ?? null,
-          s.section ?? null,
-          s.notes ?? null,
-          caller.userId,
-          caller.userId,
-          now,
-          now,
-        ),
-      ),
-    );
-  }
-  return id;
+  throw new ApiError("internal", "Could not create the list.");
 }
 
 export async function createList(request: Request, env: Env, caller: Caller): Promise<Response> {
@@ -153,8 +141,8 @@ export async function createList(request: Request, env: Env, caller: Caller): Pr
   } else {
     title = v.text(body.title, "Title", limits.titleMaxLength);
   }
-  await requireListRoom(env, caller.userId);
-  const id = await insertList(env, caller, title, seed, "list.created");
+  const operation = await operationFor(request, "createList", body);
+  const id = await insertList(env, caller, title, seed, "list.created", operation);
   return getListPayload(env, id, caller.userId, 201);
 }
 
@@ -172,7 +160,9 @@ export async function duplicateList(request: Request, env: Env, caller: Caller, 
   const { list } = await requireRole(env, listId, caller.userId, "viewer");
   const body = await readBody(request);
   const title = body.title === undefined ? `${list.title} copy`.slice(0, limits.titleMaxLength) : v.text(body.title, "Title", limits.titleMaxLength);
-  await requireListRoom(env, caller.userId);
+  const operation = await operationFor(request, `duplicateList:${listId}`, body);
+  const replay = await completedOperation(env, caller, operation);
+  if (replay) return getListPayload(env, replay, caller.userId, 201);
   const rows = await env.DB.prepare("SELECT * FROM items WHERE list_id = ? AND deleted_at IS NULL ORDER BY position ASC")
     .bind(listId)
     .all<ItemRow>();
@@ -185,7 +175,7 @@ export async function duplicateList(request: Request, env: Env, caller: Caller, 
     notes: r.notes,
     dueAt: r.due_at,
   }));
-  const id = await insertList(env, caller, title, seed, "list.created");
+  const id = await insertList(env, caller, title, seed, "list.created", operation);
   return getListPayload(env, id, caller.userId, 201);
 }
 
@@ -280,9 +270,9 @@ export async function changesPayload(env: Env, userId: number, listId: string, s
   const ids = [...new Set(events.results.map((e) => e.item_id as string))];
   const rows = await env.DB.prepare(
     `SELECT i.*, (SELECT COUNT(*) FROM comments c WHERE c.item_id = i.id) AS comment_count
-       FROM items i WHERE i.list_id = ? AND i.id IN (${ids.map(() => "?").join(",")})`,
+       FROM items i WHERE i.list_id = ? AND i.id IN (SELECT value FROM json_each(?))`,
   )
-    .bind(listId, ...ids)
+    .bind(listId, JSON.stringify(ids))
     .all<ItemRow & { comment_count: number }>();
   const live = rows.results.filter((r) => r.deleted_at === null);
   const liveIds = new Set(live.map((r) => r.id));
@@ -317,8 +307,8 @@ export async function getListPayload(env: Env, listId: string, userId: number, s
 
   const peopleIds = [
     list.owner_id,
-    ...members.results.map((r) => r.user_id as number),
-    ...assignments.results.map((r) => r.user_id as number),
+    ...(canSeePeople ? members.results.map((r) => r.user_id as number) : []),
+    ...(canSeePeople ? assignments.results.map((r) => r.user_id as number) : []),
     ...items.results.flatMap((r) => assigneesOf(r as unknown as ItemRow)),
     ...presence.results.map((r) => r.user_id as number),
   ];
@@ -431,7 +421,22 @@ export async function updateList(request: Request, env: Env, caller: Caller, lis
   ) {
     throw new ApiError("bad_request", "Nothing to change.");
   }
-  if (statements.length > 0) await env.DB.batch(statements);
+  if (statements.length > 0) {
+    const conditions = ["id = ?", "deleted_at IS NULL"];
+    const values: (string | number | null)[] = [listId];
+    for (const [input, column, before] of [
+      ["title", "title", list.title], ["archived", "archived_at", list.archived_at],
+      ["placeId", "place_id", list.place_id], ["autoAssignees", "auto_assignees", list.auto_assignees],
+    ] as const) {
+      if (body[input] !== undefined) { conditions.push(`${column} IS ?`); values.push(before); }
+    }
+    const guard = newId();
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO mutation_guards(id,ok) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM lists WHERE ${conditions.join(" AND ")}) THEN 1 ELSE 0 END`).bind(guard,...values),
+      ...statements,
+      env.DB.prepare("DELETE FROM mutation_guards WHERE id = ?").bind(guard),
+    ]);
+  }
   return getListPayload(env, listId, caller.userId);
 }
 
@@ -515,7 +520,7 @@ export async function rotateCode(_request: Request, env: Env, caller: Caller, li
       ...recordActivity(env, { listId, actorId: caller.userId, kind: "code.rotated", onlyIfChanged: true }),
       env.DB.prepare("DELETE FROM visits WHERE list_id = ?").bind(listId),
     ]);
-    if (results[0].meta.changes === 1) return getListPayload(env, listId, caller.userId);
+    if (results[0].meta.changes > 0) return getListPayload(env, listId, caller.userId);
   }
   throw new ApiError("internal", "Could not make a new code. Try again.");
 }
@@ -748,16 +753,10 @@ function parseMarkdown(content: string): { title: string | null; items: SeedItem
 }
 
 export async function importList(request: Request, env: Env, caller: Caller): Promise<Response> {
-  const raw = await request.text();
-  if (raw.length > limits.importMaxBytes) throw new ApiError("bad_request", "That file is too big to import.");
-  let body: Record<string, unknown>;
-  try {
-    body = JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    throw new ApiError("bad_request", "Request body is not valid JSON.");
-  }
+  const body = await readBody(request, limits.importMaxBytes);
   const format = v.oneOf(body.format, "format", ["json", "md"] as const);
   if (typeof body.content !== "string" || body.content.length === 0) throw new ApiError("bad_request", "content is empty.");
+  if (new TextEncoder().encode(body.content).byteLength > limits.importFileMaxBytes) throw new ApiError("too_large", "Import files can be up to 4 MB.");
 
   let parsedTitle: string | null = null;
   let rawItems: SeedItem[];
@@ -772,7 +771,7 @@ export async function importList(request: Request, env: Env, caller: Caller): Pr
     } catch {
       throw new ApiError("bad_request", "That file is not valid JSON.");
     }
-    if (!Array.isArray(data.items)) throw new ApiError("bad_request", "That JSON has no items list.");
+    if (typeof data !== "object" || data === null || Array.isArray(data) || !Array.isArray(data.items)) throw new ApiError("bad_request", "That JSON has no items list.");
     parsedTitle = typeof data.title === "string" ? data.title : null;
     rawItems = data.items as SeedItem[];
   }
@@ -793,8 +792,8 @@ export async function importList(request: Request, env: Env, caller: Caller): Pr
     };
   });
   const title = v.text(body.title ?? parsedTitle ?? "Imported list", "Title", limits.titleMaxLength);
-  await requireListRoom(env, caller.userId);
-  const id = await insertList(env, caller, title, seed, "list.imported");
+  const operation = await operationFor(request, "importList", body);
+  const id = await insertList(env, caller, title, seed, "list.imported", operation);
   return getListPayload(env, id, caller.userId, 201);
 }
 
