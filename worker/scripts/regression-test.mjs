@@ -161,6 +161,30 @@ function undoFixture() {
   return { ...f, undo: load('src/routes/undo.ts').undoLast };
 }
 
+await test('undo snapshots stay JSON objects and repair serialized legacy snapshots', async () => {
+  const f = undoFixture();
+  try {
+    const read = () => JSON.parse(f.db.prepare("SELECT data FROM activity WHERE kind='item.edited'").get().data);
+    const snapshot = read()._undo;
+    assert.equal(typeof snapshot, 'object');
+    assert.equal(snapshot.notes, 0);
+    const legacy = read();
+    legacy._undo = JSON.stringify(snapshot);
+    f.db.prepare("UPDATE activity SET data=? WHERE kind='item.edited'").run(JSON.stringify(legacy));
+    assert.equal(typeof read()._undo, 'string');
+    f.db.exec(readFileSync(resolve(root, 'migrations/0024_undo_json_subtype.sql'), 'utf8'));
+    assert.deepEqual(read()._undo, snapshot);
+    assert.deepEqual(read().changes, legacy.changes);
+    await f.undo({}, f.env, { userId: 1 }, 'fixturelist');
+    assert.equal(f.db.prepare('SELECT notes FROM items').get().notes, 'A');
+    f.db.prepare("INSERT INTO activity(list_id,revision,actor_id,kind,data,created_at) VALUES('fixturelist',2,1,'list.renamed',?,?)")
+      .run(JSON.stringify({from:'Before',to:'Fixture'}),Date.now());
+    const list = JSON.parse(f.db.prepare("SELECT data FROM activity WHERE kind='list.renamed'").get().data);
+    assert.equal(typeof list._undo, 'object');
+    assert.equal(list._undo.title, 0);
+  } finally { f.close(); }
+});
+
 await test('undo refuses intervening same-field edits and leaves event available', async () => {
   const f = undoFixture();
   try {
