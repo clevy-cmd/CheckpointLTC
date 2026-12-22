@@ -6,6 +6,7 @@ import { limits } from "../config";
 import * as v from "../validate";
 import { recordActivity } from "../activity";
 import { notify } from "../notifications";
+import { newId } from "../crypto";
 
 type Table = "members" | "assignments";
 
@@ -38,6 +39,25 @@ function requireCanManage(access: Access, targetRole: MemberRole | null, newRole
   if (targetRole === "admin" || newRole === "admin") throw new ApiError("forbidden", "Only the owner can add or remove admins.");
 }
 
+function memberGuard(env: Env, caller: Caller, listId: string, target: number, newRole: MemberRole | null, self = false) {
+  const id = newId();
+  const statement = env.DB.prepare(`INSERT INTO mutation_guards(id,ok) VALUES (?1,CASE WHEN EXISTS (
+    SELECT 1 FROM lists l WHERE l.id=?2 AND l.deleted_at IS NULL AND l.owner_id<>?4
+      AND NOT EXISTS (SELECT 1 FROM list_removals r WHERE r.list_id=l.id AND r.user_id=?3)
+      AND (l.owner_id=?3 OR
+        (?5=1 AND ?3=?4 AND (
+          EXISTS (SELECT 1 FROM members m WHERE m.list_id=l.id AND m.user_id=?3) OR
+          EXISTS (SELECT 1 FROM assignments a WHERE a.list_id=l.id AND a.user_id=?3) OR
+          EXISTS (SELECT 1 FROM visits v WHERE v.list_id=l.id AND v.user_id=?3) OR
+          EXISTS (SELECT 1 FROM item_assignees ia JOIN items i ON i.id=ia.item_id WHERE ia.list_id=l.id AND ia.user_id=?3 AND i.deleted_at IS NULL)
+        )) OR
+        (?6=1 AND EXISTS (SELECT 1 FROM members actor WHERE actor.list_id=l.id AND actor.user_id=?3 AND actor.role='admin')
+          AND NOT EXISTS (SELECT 1 FROM members protected WHERE protected.list_id=l.id AND protected.user_id=?4 AND protected.role='admin')))
+    ) THEN 1 ELSE 0 END)`)
+    .bind(id, listId, caller.userId, target, self ? 1 : 0, newRole === "admin" ? 0 : 1);
+  return { statement, release: env.DB.prepare("DELETE FROM mutation_guards WHERE id=?").bind(id) };
+}
+
 export async function putMember(request: Request, env: Env, caller: Caller, listId: string, rawUser: string) {
   const access = await requireRole(env, listId, caller.userId, "admin");
   const target = v.userId(rawUser);
@@ -47,7 +67,9 @@ export async function putMember(request: Request, env: Env, caller: Caller, list
   const before = await currentRole(env, listId, target);
   requireCanManage(access, before, role);
   await requireRoom(env, "members", listId, target, limits.membersPerList);
+  const guard = memberGuard(env, caller, listId, target, role);
   const statements = [
+    guard.statement,
     env.DB.prepare("DELETE FROM list_removals WHERE list_id = ? AND user_id = ?").bind(listId, target),
     env.DB.prepare(
       `INSERT INTO members (list_id, user_id, role, added_at) VALUES (?, ?, ?, ?)
@@ -62,6 +84,7 @@ export async function putMember(request: Request, env: Env, caller: Caller, list
     }),
   ];
   if (!before) statements.push(notify(env, target, listId, null, caller.userId, "list.shared", { title: access.list.title, role }));
+  statements.push(guard.release);
   await env.DB.batch(statements);
   return json({ userId: target, role });
 }
@@ -70,8 +93,11 @@ export async function deleteMember(_request: Request, env: Env, caller: Caller, 
   const target = v.userId(rawUser);
   const self = target === caller.userId;
   const access = await requireRole(env, listId, caller.userId, self ? "viewer" : "admin");
+  if (target === access.list.owner_id) throw new ApiError("forbidden", "The list owner cannot be removed.");
   if (!self) requireCanManage(access, await currentRole(env, listId, target), null);
+  const guard = memberGuard(env, caller, listId, target, null, self);
   await env.DB.batch([
+    guard.statement,
     ...(!self ? [
       env.DB.prepare("INSERT INTO list_removals VALUES (?, ?, ?, ?) ON CONFLICT(list_id, user_id) DO UPDATE SET removed_by = excluded.removed_by, removed_at = excluded.removed_at")
         .bind(listId, target, caller.userId, Date.now()),
@@ -90,6 +116,7 @@ export async function deleteMember(_request: Request, env: Env, caller: Caller, 
     env.DB.prepare("DELETE FROM members WHERE list_id = ? AND user_id = ?").bind(listId, target),
     bumpRevision(env, listId),
     ...recordActivity(env, { listId, actorId: caller.userId, kind: "member.removed", data: { userId: target } }),
+    guard.release,
   ]);
   return json({ removed: true });
 }

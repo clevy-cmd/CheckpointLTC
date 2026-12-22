@@ -825,6 +825,8 @@ local loginAttempt = 0
 
 function Actions.startLogin()
 	runCurrent("login", function()
+		loginAttempt += 1
+		local attempt = loginAttempt
 		local userId = Auth.currentUserId()
 		Store.set({ userId = userId })
 		if userId <= 0 then
@@ -833,7 +835,7 @@ function Actions.startLogin()
 		end
 		if Config.quickLogin then
 			local result = Client.testRegister(userId)
-			if not resultCurrent(result) then
+			if attempt ~= loginAttempt or not resultCurrent(result) then
 				return
 			end
 			if result.ok then
@@ -847,7 +849,7 @@ function Actions.startLogin()
 		end
 		Store.set({ busyMessage = "Starting" })
 		local result = Client.loginStart(userId)
-		if not resultCurrent(result) then
+		if attempt ~= loginAttempt or not resultCurrent(result) then
 			return
 		end
 		if not alive then
@@ -858,8 +860,6 @@ function Actions.startLogin()
 			fail(result)
 			return
 		end
-		loginAttempt += 1
-		local attempt = loginAttempt
 		local data = result.data
 		Store.set({ phase = "login", login = { code = data.code, url = data.url } })
 		while alive and attempt == loginAttempt do
@@ -898,7 +898,7 @@ end
 
 function Actions.cancelLogin()
 	loginAttempt += 1
-	Store.clear("login")
+	Store.clear("login", "busyMessage")
 	Store.set({ phase = "signedOut" })
 end
 

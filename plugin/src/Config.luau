@@ -7,7 +7,7 @@ local flavor: { [string]: any } = if flavorModule and flavorModule:IsA("ModuleSc
 
 local Config = {}
 
-Config.version = "1.2.4"
+Config.version = "1.2.5"
 Config.isTestBuild = flavor.isTestBuild == true
 Config.productName = flavor.productName or "CheckpointLTC"
 Config.toolbarName = flavor.toolbarName or "LTCLevTec"
@@ -185,27 +185,11 @@ Config.rows = {
 }
 
 Config.whatsNew = {
-	version = "1.2.4",
+	version = "1.2.5",
 	items = {
-		"Enabled AI permissions now authorize their actions without a separate approval in Studio. Any action confirmation stays in your AI app.",
-		"Saved requests let you check a lost create, copy, import or support reply before retrying. Earlier-session offline drafts stay available for review.",
-		"Safer sharing and undo preserve current access and later edits. Paired Studio uses live work hints with an automatic polling fallback.",
-		"List access and your existing owner, admin, editor and viewer rules still apply to every AI action.",
-		"The AI setup walkthrough is available from AI connections, with updated instructions in the web and PDF guides.",
-		"AI setup now shows a copyable MCP server URL, personal key and complete Authorization header value, with separate instructions for personal keys and browser sign in.",
-		"Server URLs and keys wrap clearly in narrow windows and Studio docks.",
-		"Dock it or float it. Pick whether CheckpointLTC sits in a Studio dock or floats, from the command bar or Settings.",
-		"Keep working when offline. Turn it on in Settings, and tasks you add or change save on this computer and sync once my server is back.",
-		"Use CheckpointLTC from AI apps that support MCP. Connect one from the AI page, pick what it can do, and approve it.",
-		"Done tasks gather in their own Done group at the bottom of each section. Fold it away or hide done tasks from the filters.",
-		"Smoother drag and drop. Other tasks slide out of the way to show where yours will land.",
-		"Link first, type after. Linking something from Studio no longer makes the task right away, so you can type it out first.",
-		"Due dates stand out on the task itself with a colored chip.",
-		"Opening a linked task selects what it links to in Studio and outlines it in the 3D view. You can turn this off in Settings.",
-		"Pick which layer the window sits on in Settings, so it stays above or below your other plugins.",
-		"Menus open inside the window and close the way you'd expect.",
-		"A roomier list header and cleaner buttons.",
-		"Fixes for Collapse text in the list, typing boxes that stopped growing after 5 or 6 lines, and a box left behind after assigning someone.",
+		"List owners stay protected when people are removed.",
+		"Sharing changes recheck permissions before they are saved.",
+		"Cancelled sign ins ignore delayed replies.",
 	},
 	later = {
 		title = "Future updates",

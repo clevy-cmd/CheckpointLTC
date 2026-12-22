@@ -423,9 +423,10 @@ await test("search cursor traverses tied timestamps without duplicate or missing
   const f = fixture();
   try {
     const { search } = modules()("src/routes/items.ts");
+    f.db.prepare("INSERT INTO members VALUES('fixturelist',2,'editor',0)").run();
     const task = f.db.prepare("INSERT INTO items(id,list_id,text,position,created_by,updated_by,created_at,updated_at) VALUES(?,'fixturelist','needle',1,1,1,0,?)");
     for (let i = 0; i < 205; i++) task.run(`item${String(i).padStart(3, "0")}`, i < 150 ? 20 : 10);
-    const page = async (query) => (await search(new Request(`https://fixture.invalid/v1/search?q=needle&${query}`), f.env, { userId: 1 })).json();
+    const page = async (query) => (await search(new Request(`https://fixture.invalid/v1/search?q=needle&${query}`), f.env, { userId: 2 })).json();
     const first = await page("");
     assert.equal(first.items.length, 100);
     assert.equal(first.nextOffset, 100);
@@ -440,7 +441,7 @@ await test("search cursor traverses tied timestamps without duplicate or missing
     assert.equal(new Set(all.map((i) => i.id)).size, 205);
     await assert.rejects(() => page("cursor=invalid"), /cursor is invalid/);
     await assert.rejects(() => page(`cursor=${first.nextCursor}&offset=1`), /cursor is invalid/);
-    f.db.prepare("INSERT INTO list_removals VALUES('fixturelist',1,2,0)").run();
+    f.db.prepare("INSERT INTO list_removals VALUES('fixturelist',2,1,0)").run();
     assert.equal((await page(`cursor=${first.nextCursor}`)).items.length, 0);
   } finally { f.close(); }
 });
@@ -901,6 +902,70 @@ await test("repeated task events deduplicate while mixed or missing history fall
   const mixed=await changesPayload(f.env,1,'fixturelist',1);assert.notEqual(mixed.mode,'delta');assert.equal(mixed.list.id,'fixturelist');
   f.db.exec("UPDATE activity SET kind='item.edited' WHERE revision=501; DELETE FROM activity WHERE revision=250");
   const gap=await changesPayload(f.env,1,'fixturelist',1);assert.notEqual(gap.mode,'delta');assert.equal(gap.items.length,1);
+ }finally{f.close();}
+});
+
+
+await test("list owner cannot be removed by an admin or by self", async () => {
+ const f=fixture(); try {
+  f.db.prepare("INSERT INTO members VALUES('fixturelist',2,'admin',0)").run();
+  const load=modules(); const sharing=load('src/routes/sharing.ts');
+  for(const actor of [1,2]) {
+   await assert.rejects(sharing.deleteMember(new Request('https://fixture.invalid',{method:'DELETE'}),f.env,{userId:actor},'fixturelist','1'), /owner cannot be removed/);
+   assert.equal((await load('src/access.ts').resolveAccess(f.env,'fixturelist',1)).role,'owner');
+   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM list_removals').get().n,0);
+  }
+ } finally {f.close();}
+});
+await test("database rejects owner removal records and owner access ignores legacy records", async () => {
+ const f=fixture();try {
+  assert.throws(()=>f.db.prepare("INSERT INTO list_removals VALUES('fixturelist',1,2,0)").run(), /access:owner/);
+  f.db.prepare("INSERT INTO list_removals VALUES('fixturelist',3,2,0)").run();
+  assert.throws(()=>f.db.prepare("UPDATE list_removals SET user_id=1 WHERE user_id=3").run(), /access:owner/);
+  f.db.exec('DROP TRIGGER list_removals_owner_insert');
+  f.db.prepare("INSERT INTO list_removals VALUES('fixturelist',1,2,0)").run();
+  assert.equal((await modules()('src/access.ts').resolveAccess(f.env,'fixturelist',1)).role,'owner');
+ }finally{f.close();}
+});
+for (const action of ['putMember','deleteMember']) {
+ await test(`a new admin promotion blocks an older ${action} transaction without side effects`,async()=>{
+  const f=fixture();try {
+   f.db.prepare("INSERT INTO members VALUES('fixturelist',2,'admin',0)").run();
+   f.db.prepare("INSERT INTO members VALUES('fixturelist',3,'editor',0)").run();
+   const revision=f.db.prepare("SELECT revision FROM lists WHERE id='fixturelist'").get().revision;
+   let promoted=false;
+   f.env.DB.afterRead=async(sql)=>{
+    if(!promoted && sql.includes('SELECT role FROM members')) {promoted=true;f.db.prepare("UPDATE members SET role='admin' WHERE list_id='fixturelist' AND user_id=3").run();}
+   };
+   const sharing=modules({[resolve(root,'src/users.ts')]:{userExists:async()=>true}})('src/routes/sharing.ts');
+   await assert.rejects(sharing[action](new Request('https://fixture.invalid',{method:action==='putMember'?'PUT':'DELETE',...(action==='putMember'?{body:JSON.stringify({role:'viewer'})}:{})}),f.env,{userId:2},'fixturelist','3'), /mutation_allowed/);
+   assert.equal(f.db.prepare("SELECT role FROM members WHERE user_id=3").get().role,'admin');
+   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM list_removals').get().n,0);
+   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM notifications').get().n,0);
+   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM mutation_guards').get().n,0);
+   assert.equal(f.db.prepare("SELECT revision FROM lists WHERE id='fixturelist'").get().revision,revision);
+  }finally{f.close();}
+ });
+}
+await test("a revoked admin cannot finish a previously authorized membership write",async()=>{
+ const f=fixture();try {
+  f.db.prepare("INSERT INTO members VALUES('fixturelist',2,'admin',0)").run();
+  let revoked=false;
+  f.env.DB.afterRead=async(sql)=>{if(!revoked&&sql.includes('SELECT role FROM members')){revoked=true;f.db.prepare("DELETE FROM members WHERE list_id='fixturelist' AND user_id=2").run();}};
+  const sharing=modules({[resolve(root,'src/users.ts')]:{userExists:async()=>true}})('src/routes/sharing.ts');
+  await assert.rejects(sharing.putMember(new Request('https://fixture.invalid',{method:'PUT',body:JSON.stringify({role:'editor'})}),f.env,{userId:2},'fixturelist','3'),/mutation_allowed/);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM members WHERE user_id=3').get().n,0);
+ }finally{f.close();}
+});
+await test("owner can manage admins and an admin can leave voluntarily",async()=>{
+ const f=fixture();try {
+  f.db.prepare("INSERT INTO members VALUES('fixturelist',2,'admin',0)").run();
+  const sharing=modules({[resolve(root,'src/users.ts')]:{userExists:async()=>true}})('src/routes/sharing.ts');
+  await sharing.putMember(new Request('https://fixture.invalid',{method:'PUT',body:JSON.stringify({role:'admin'})}),f.env,{userId:1},'fixturelist','3');
+  await sharing.deleteMember(new Request('https://fixture.invalid',{method:'DELETE'}),f.env,{userId:3},'fixturelist','3');
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM members WHERE user_id=3').get().n,0);
+  await sharing.deleteMember(new Request('https://fixture.invalid',{method:'DELETE'}),f.env,{userId:1},'fixturelist','2');
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM members').get().n,0);
  }finally{f.close();}
 });
 

@@ -60,6 +60,7 @@ export function databaseError(error: unknown): ApiError | null {
   if (error instanceof ApiError) return error;
   const message = String(error);
   if (message.includes("mutation_allowed")) return new ApiError("conflict", "This change can no longer be applied safely. Refresh and review the current version.");
+  if (message.includes("access:owner")) return new ApiError("forbidden", "The list owner cannot be removed.");
   if (message.includes("access:removed")) return new ApiError("not_found", "This list is unavailable. Ask its owner to invite you again.");
   const capacity = /capacity:([a-z_]+)/.exec(message)?.[1];
   if (!capacity) return null;

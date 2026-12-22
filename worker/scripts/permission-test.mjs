@@ -243,6 +243,19 @@ console.log("\nSign out");
 check("sign out this device", (await call(u.stranger, "DELETE", "/v1/session")).status === 200);
 check("signed out key stops working (401)", (await call(u.stranger, "GET", "/v1/lists")).status === 401);
 
+
+console.log("\nOwner protection");
+const guardedAdmin = await register(3);
+const guardedList = await call(u.owner, "POST", "/v1/lists", {title:"Owner protection canary"});
+const guardedId = guardedList.data.list.id;
+check("owner grants an admin for the protection check", (await call(u.owner,"PUT",`/v1/lists/${guardedId}/members/3`,{role:"admin"})).status===200);
+check("admin cannot remove the owner", (await call(guardedAdmin,"DELETE",`/v1/lists/${guardedId}/members/${ids.owner}`)).status===403);
+check("owner cannot remove self", (await call(u.owner,"DELETE",`/v1/lists/${guardedId}/members/${ids.owner}`)).status===403);
+check("refused removal preserves owner access", (await call(u.owner,"GET",`/v1/lists/${guardedId}`)).data.role==="owner");
+check("owner can still remove the admin", (await call(u.owner,"DELETE",`/v1/lists/${guardedId}/members/3`)).status===200);
+check("removed admin loses access", (await call(guardedAdmin,"GET",`/v1/lists/${guardedId}`)).status===404);
+await call(u.owner,"DELETE",`/v1/lists/${guardedId}`);
+
 console.log("\nDelete");
 check("owner deletes list", (await call(u.owner, "DELETE", `/v1/lists/${listId}`)).status === 200);
 check("deleted list is gone (404)", (await call(u.owner, "GET", `/v1/lists/${listId}`)).status === 404);
