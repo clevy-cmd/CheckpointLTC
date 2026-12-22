@@ -88,9 +88,9 @@ export function errorResponse(err: ApiError): Response {
   return json({ error: { code: err.code, message: err.message, ...err.extra } }, err.status);
 }
 
-export async function readBody(request: Request, maxBytes: number = limits.maxBodyBytes): Promise<Record<string, unknown>> {
+async function readBytes(request: Request, maxBytes: number): Promise<Uint8Array> {
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > maxBytes) throw new ApiError("bad_request", "Request body is too large.");
+  if (declared > maxBytes) throw new ApiError("too_large", "Request body is too large.");
   const reader = request.body?.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -116,7 +116,17 @@ export async function readBody(request: Request, maxBytes: number = limits.maxBo
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  const raw = new TextDecoder().decode(bytes);
+  return bytes;
+}
+
+export async function readForm(request: Request, maxBytes: number = limits.maxBodyBytes): Promise<URLSearchParams> {
+  const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (contentType !== "application/x-www-form-urlencoded") throw new ApiError("bad_request", "Use a URL-encoded form.");
+  return new URLSearchParams(new TextDecoder().decode(await readBytes(request, maxBytes)));
+}
+
+export async function readBody(request: Request, maxBytes: number = limits.maxBodyBytes): Promise<Record<string, unknown>> {
+  const raw = new TextDecoder().decode(await readBytes(request, maxBytes));
   if (raw.length === 0) return {};
   if (raw.length > maxBytes) throw new ApiError("bad_request", "Request body is too large.");
   let parsed: unknown;

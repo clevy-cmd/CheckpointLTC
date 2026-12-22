@@ -32,7 +32,7 @@ function modules(overrides = {}) {
         }
         return name.startsWith(".") ? load(resolve(dirname(path), `${name}.ts`)) : external(name);
       },
-      crypto: webcrypto, fetch, Request, Response, Headers, URL, TextEncoder, TextDecoder, atob, btoa, Blob, FormData,
+      crypto: webcrypto, fetch, Request, Response, Headers, URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, Blob, FormData,
       Uint8Array, ArrayBuffer, ReadableStream, AbortSignal, setTimeout, clearTimeout, console,
     }, { filename: path });
     return module.exports;
@@ -1063,6 +1063,55 @@ await test("owner can manage admins and an admin can leave voluntarily",async()=
   await sharing.deleteMember(new Request('https://fixture.invalid',{method:'DELETE'}),f.env,{userId:1},'fixturelist','2');
   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM members').get().n,0);
  }finally{f.close();}
+});
+
+await test("review forms reject oversized streamed bodies before any review side effect", async () => {
+  let removed = 0, cancelled = false;
+  const f = await reviewFixture(async () => {}, async () => { removed++; });
+  try {
+    const stream = new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode("padding=" + "x".repeat(9000))); },
+      cancel() { cancelled = true; },
+    });
+    const request = new Request("https://fixture.invalid/review", {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "content-length": "1" },
+      body: stream, duplex: "half",
+    });
+    await assert.rejects(() => f.load("src/routes/review.ts").reviewAction(request, f.env, "x".repeat(40)), (error) => error.code === "too_large");
+    assert.equal(cancelled, true);
+    assert.equal(removed, 0);
+    assert.equal(f.db.prepare("SELECT status FROM uploads").get().status, "held");
+  } finally { f.close(); }
+});
+
+await test("bounded form reader accepts browser forms and refuses unsupported or declared oversized bodies", async () => {
+  const { readForm } = modules()("src/http.ts");
+  const fields = await readForm(new Request("https://fixture.invalid", { method: "POST", body: new URLSearchParams({ password: "a+b & c", action: "reject" }) }));
+  assert.equal(fields.get("password"), "a+b & c");
+  await assert.rejects(() => readForm(new Request("https://fixture.invalid", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "content-length": "9000" }, body: "x" })), (error) => error.code === "too_large");
+  await assert.rejects(() => readForm(new Request("https://fixture.invalid", { method: "POST", body: "password=x" })), (error) => error.code === "bad_request");
+});
+
+await test("foreign and missing comment deletions have identical refusals and preserve the comment", async () => {
+  const f = fixture();
+  try {
+    f.db.prepare("INSERT INTO items(id,list_id,text,position,created_by,updated_by,created_at,updated_at) VALUES('fixturetask','fixturelist','Private task',1,1,1,0,0)").run();
+    f.db.prepare("INSERT INTO comments(id,item_id,list_id,author_id,body,created_at) VALUES('fixturecomment','fixturetask','fixturelist',1,'Private comment',0)").run();
+    const load = modules();
+    const { deleteComment } = load("src/routes/comments.ts");
+    const { errorResponse } = load("src/http.ts");
+    const refusal = async (id) => {
+      try { return await deleteComment({}, f.env, { userId: 2 }, id); }
+      catch (error) { return errorResponse(error); }
+    };
+    const hidden = await refusal("fixturecomment"), missing = await refusal("missingcomment");
+    assert.equal(hidden.status, 404);
+    assert.equal(missing.status, 404);
+    assert.equal(await hidden.text(), await missing.text());
+    assert.equal(f.db.prepare("SELECT COUNT(*) n FROM comments").get().n, 1);
+    assert.equal((await deleteComment({}, f.env, { userId: 1 }, "fixturecomment")).status, 200);
+    assert.equal(f.db.prepare("SELECT COUNT(*) n FROM comments").get().n, 0);
+  } finally { f.close(); }
 });
 
 console.log(`Passed ${passed} isolated regression checks.`);

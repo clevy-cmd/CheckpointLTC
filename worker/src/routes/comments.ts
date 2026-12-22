@@ -90,8 +90,12 @@ export async function addComment(request: Request, env: Env, caller: Caller, ite
 
 export async function deleteComment(_request: Request, env: Env, caller: Caller, commentId: string): Promise<Response> {
   const row = await env.DB.prepare("SELECT * FROM comments WHERE id = ?").bind(commentId).first<CommentRow & { list_id: string }>();
-  if (!row) throw new ApiError("not_found", "That comment was already deleted.");
-  const { access } = await requireItemAccess(env, row.item_id, caller.userId, "viewer");
+  const unavailable = () => new ApiError("not_found", "That comment was deleted or you no longer have access.");
+  if (!row) throw unavailable();
+  const { access } = await requireItemAccess(env, row.item_id, caller.userId, "viewer").catch((error: unknown) => {
+    if (error instanceof ApiError && error.code === "not_found") throw unavailable();
+    throw error;
+  });
   const canModerate = access.role === "owner" || access.role === "admin";
   if (row.author_id !== caller.userId && !canModerate) throw new ApiError("forbidden", "Only the author, an admin or the owner can delete it.");
   await env.DB.batch([

@@ -5,7 +5,7 @@ import { escapeHtml, messagePage, page } from "../pages";
 import { fileKey, type UploadRow } from "./uploads";
 import { postToThread, urgentAlert, type SubmissionKind } from "../discord";
 import { banStatements } from "./submissions";
-import { ApiError } from "../http";
+import { ApiError, readForm } from "../http";
 
 interface HeldRow extends UploadRow {
   kind: SubmissionKind;
@@ -90,7 +90,7 @@ ${
 export async function reviewAction(request: Request, env: Env, token: string): Promise<Response> {
   const held = await findHeld(env, token);
   if (!held || held.status !== "held") return messagePage("Nothing to review", "This file was already reviewed or has expired.", false, 404);
-  const form = await request.formData();
+  const form = await readForm(request);
   const password = String(form.get("password") ?? "");
   const action = String(form.get("action") ?? "");
   if (!env.REVIEW_PASSWORD || !sameText(password, env.REVIEW_PASSWORD)) {
