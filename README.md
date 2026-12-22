@@ -90,12 +90,12 @@ worker/      the server: Cloudflare Worker (TypeScript) and D1 database migratio
 
 ## Only install the official copy
 
-Get CheckpointLTC from its Creator Store page or the link in my [Discord](https://discord.gg/5njkCsBdNd). Reuploaded copies of plugins on the Toolbox sometimes have backdoors added. The official one only ever talks to the CheckpointLTC server and Roblox.
+Get CheckpointLTC from its [official Creator Store page](https://create.roblox.com/store/asset/104522423965573/Lists-CheckpointLTC) or the link in my [Discord](https://discord.gg/5njkCsBdNd). Reuploaded copies of plugins on the Toolbox sometimes have backdoors added. The official one only ever talks to the CheckpointLTC server and Roblox.
 
 ## Licence
 
 You can read this code, but not copy, reupload or sell it. See [LICENSE](LICENSE).
 
-## Local workspace development
+## Local workspaces
 
-The 1.3 local workspace feature is enabled only in the Test build against staging. See [local workspace behavior and acceptance](docs/local-workspaces.md). Production release activation remains separate.
+Version 1.3 lets you log in with Roblox or use a workspace on this computer. Online features explain when sign in is needed. Signing in reviews local work before consolidating it with your account. See [local workspace behavior and recovery](docs/local-workspaces.md). Test builds remain separate from production.

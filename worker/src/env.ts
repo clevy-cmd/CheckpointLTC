@@ -1,4 +1,5 @@
 export interface Env {
+  localWorkspacesEnabled?: string;
   mcpEnabled?: string;
   mcpWritesEnabled?: string;
   MCP_COORDINATOR?: DurableObjectNamespace<import("./mcp/Coordinator").McpCoordinator>;

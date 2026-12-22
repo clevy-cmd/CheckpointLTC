@@ -7,25 +7,22 @@ local flavor: { [string]: any } = if flavorModule and flavorModule:IsA("ModuleSc
 
 local Config = {}
 
-Config.version = "1.2.5"
+Config.version = "1.3.0"
 Config.isTestBuild = flavor.isTestBuild == true
-Config.localWorkspaces = Config.isTestBuild
-Config.developmentVersion = "1.3.0"
-if Config.localWorkspaces then
-	Config.version = Config.developmentVersion
-end
+Config.localWorkspaces = true
+Config.developmentVersion = Config.version
 Config.productName = flavor.productName or "CheckpointLTC"
 Config.toolbarName = flavor.toolbarName or "LTCLevTec"
 Config.buttonText = flavor.buttonText or "CheckpointLTC"
 Config.widgetId = flavor.widgetId or "CheckpointLTCWidget"
 Config.actionPrefix = flavor.actionPrefix or "CheckpointLTC"
 Config.settingPrefix = flavor.settingPrefix or ""
-if Config.localWorkspaces then
+if Config.isTestBuild then
 	Config.settingPrefix ..= "v130:"
 end
 Config.apiBaseUrl = flavor.apiBaseUrl or "https://checkpointltc.ltclevtec.com"
-Config.quickLogin = flavor.quickLogin == true
-Config.buildKey = flavor.buildKey
+Config.quickLogin = Config.isTestBuild and flavor.quickLogin == true
+Config.buildKey = if Config.isTestBuild then flavor.buildKey else nil
 Config.guideUrl = Config.apiBaseUrl .. "/guide.pdf"
 Config.aiVideoUrl = Config.apiBaseUrl .. "/ai-video"
 
@@ -193,11 +190,11 @@ Config.rows = {
 }
 
 Config.whatsNew = {
-	version = "1.2.5",
+	version = Config.version,
 	items = {
-		"List owners stay protected when people are removed.",
-		"Sharing changes recheck permissions before they are saved.",
-		"Cancelled sign ins ignore delayed replies.",
+		"Choose Log in with Roblox or Use locally when you start. Local work stays on this computer.",
+		"Reopen Studio to resume your local workspace. Online features explain when sign in is needed.",
+		"Review matching lists, task differences and deletion choices before consolidating with your account.",
 	},
 	later = {
 		title = "Future updates",
@@ -208,15 +205,8 @@ Config.whatsNew = {
 	},
 }
 
-if Config.localWorkspaces then
-	Config.whatsNew = {
-		version = Config.developmentVersion,
-		items = {
-			"Test local lists without connecting to the server. Log in with Roblox whenever you want to use online features.",
-			"Review differences before consolidating local work with your account. Confirmed progress can be recovered after an interruption.",
-			"This development build uses staging. Your published plugin is unchanged.",
-		},
-	}
+if Config.isTestBuild then
+	table.insert(Config.whatsNew.items, "This development build uses staging. Your published plugin is unchanged.")
 end
 
 return Config

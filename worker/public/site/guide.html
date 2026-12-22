@@ -5,13 +5,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CheckpointLTC guide · Every button, menu and setting</title>
-<meta name="description" content="The complete CheckpointLTC guide for Roblox Studio. Every button, menu, setting and limit in version 1.2.3, with real screenshots and a worked TODO example. Read it here or download the PDF.">
+<meta name="description" content="The complete CheckpointLTC guide for Roblox Studio. Every button, menu, setting and limit in version 1.3.0, with real screenshots and a worked TODO example. Read it here or download the PDF.">
 <link rel="canonical" href="https://checkpointltc.ltclevtec.com/guide">
 <meta name="theme-color" content="#060c18">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="CheckpointLTC">
 <meta property="og:title" content="The complete CheckpointLTC guide">
-<meta property="og:description" content="Every button, menu, setting and limit in CheckpointLTC 1.2.3, with real screenshots and a worked example. Read it in your browser or download the 66 page PDF.">
+<meta property="og:description" content="Every button, menu, setting and limit in CheckpointLTC 1.3.0, with real screenshots and a worked example. Read it in your browser or download the 70 page PDF.">
 <meta property="og:url" content="https://checkpointltc.ltclevtec.com/guide">
 <meta property="og:image" content="https://checkpointltc.ltclevtec.com/site/og-guide.jpg">
 <meta property="og:image:width" content="1200">
@@ -19,7 +19,7 @@
 <meta property="og:image:alt" content="The complete CheckpointLTC guide">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="The complete CheckpointLTC guide">
-<meta name="twitter:description" content="Every button, menu, setting and limit in CheckpointLTC 1.2.3.">
+<meta name="twitter:description" content="Every button, menu, setting and limit in CheckpointLTC 1.3.0.">
 <meta name="twitter:image" content="https://checkpointltc.ltclevtec.com/site/og-guide.jpg">
 <link rel="icon" type="image/png" href="/site/icon.png">
 <link rel="preload" href="/site/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
@@ -47,14 +47,14 @@
   <section class="doc guide">
     <div class="guide-hero">
       <div>
-        <p>Plugin version 1.2.0 · December 2026</p>
+        <p>Plugin version 1.3.0 · December 2026</p>
         <h1>The complete <span class="scribble">guide.<svg viewBox="0 0 400 24" preserveAspectRatio="none" aria-hidden="true"><path d="M3 14 C 70 6, 140 19, 210 12 S 330 7, 397 12"></path></svg></span></h1>
         <p class="lede">Every button, menu, setting and limit in CheckpointLTC, with real screenshots from Studio and a worked example you can follow along with in your own place.</p>
         <div class="actions">
           <a class="button primary" href="/guide.pdf" download="CheckpointLTC Guide.pdf">Download the PDF</a>
           <a class="button" href="/guide.pdf" target="_blank" rel="noopener">Open it in a new tab</a>
         </div>
-        <p class="fine">66 pages · Updated screenshots and full AI instructions in the PDF · Free to save and share</p>
+        <p class="fine">70 pages · Updated screenshots and full AI instructions in the PDF · Free to save and share</p>
       </div>
       <figure class="shot hero-shot"><img src="/site/shots/list.webp" alt="The CheckpointLTC list view with the Game launch checklist" width="925" height="694" fetchpriority="high"></figure>
     </div>
@@ -64,7 +64,7 @@
       <ol class="steps-mini">
         <li>Get CheckpointLTC from its <a href="https://create.roblox.com/store/asset/104522423965573" target="_blank" rel="noopener">Creator Store page</a>.</li>
         <li>In Studio, open the <b>Plugins</b> tab and press <b>CheckpointLTC</b>.</li>
-        <li>Press <b>Log in with Roblox</b> and follow the link.</li>
+        <li>Choose <b>Use locally</b> to work on this computer, or <b>Log in with Roblox</b> and follow the link for online features.</li>
         <li>Press <b>New list</b>, then <b>Template: Game launch checklist</b>. You now have a real list with 12 tasks to play with.</li>
       </ol>
     </div>
@@ -73,7 +73,7 @@
       <nav class="toc" aria-label="Guide contents">
         <button class="toc-toggle" type="button" aria-expanded="false" aria-controls="toc-list">Contents</button>
         <div class="toc-list" id="toc-list">
-          <p>Contents</p><a href="#version-1-2">New in 1.2.0</a>
+          <p>Contents</p><a href="#local-workspaces">Local workspaces in 1.3</a><a href="#version-1-2">New in 1.2.0</a>
           <a class="part" href="#part-1">1 · Getting started</a>
           <a href="#install">Install and open the window</a>
           <a href="#login">Log in with Roblox</a>
@@ -130,6 +130,20 @@
       </nav>
 
       <article class="doc-body guide-body">
+        <section id="local-workspaces">
+          <h2>Local workspaces in 1.3</h2>
+          <p>Choose <b>Log in with Roblox</b> or <b>Use locally</b> when the plugin starts. Local mode keeps your workspace on this computer and resumes when Studio reopens. You can log in later from the same interface.</p>
+          <h3>What works locally</h3>
+          <p>Create and edit lists and tasks, complete work, set priorities, labels, sections, notes and due dates, use Studio links, search, trash, undo, and import or export lists as JSON or Markdown. Local mode does not connect to Cloudflare for these operations.</p>
+          <h3>When sign in is needed</h3>
+          <p>Sharing, assigning people, comments, activity, game reports, support delivery and attachments, account plans, devices, AI connections and update notices require an online account. Their controls remain visible. Selecting one explains the requirement and offers <b>Log in with Roblox</b> or <b>Continue using locally</b>. Download Guide shows a copyable public link without login; opening it needs internet.</p>
+          <h3>Bring local work online</h3>
+          <p>Signing in compares local work with your account. Known list and task identities are preserved. Matching list names can be consolidated; similar names, ambiguous task matches, conflicting fields and deletion/restoration choices are reviewed individually. Check <b>Review planned changes</b>, then confirm consolidation. The percentage reaches 100% only after confirmed steps finish. An interruption keeps progress for a fresh comparison and safe retry.</p>
+          <h3>Keep your work safe</h3>
+          <p>Existing logins and saved recovery drafts survive the upgrade. Earlier online recovery work must be reviewed before consolidating local lists. Local work already associated with one account cannot be transferred to another account by signing in differently.</p>
+          <p>Local storage is not a cloud backup. Export important lists regularly. If saving shows a warning, keep that Studio window open and use retry or copy a recovery backup before closing it. Encoded local history has a 4 MB limit; full recovery-backup import and history compaction are not available. Simultaneous Studio windows can require conflict review.</p>
+        </section>
+
         <section id="version-1-2">
           <h2>New in 1.2.0</h2>
           <h3>AI connections</h3>

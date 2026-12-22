@@ -986,11 +986,20 @@ await test("consolidation bindings are private to the authenticated account",asy
   assert.equal(Object.keys((await(await read(2)).json()).bindings).length,0);
  }finally{f.close();}
 });
-await test("consolidation remains unavailable on production during development",async()=>{
+await test("production consolidation stays closed without its explicit release flag",async()=>{
  const f=consolidationFixture();try {
   f.env.environmentName="production";
-  await assert.rejects(f.send(f.body),/still in testing/);
+  await assert.rejects(f.send(f.body),/not available/);
   assert.equal(f.db.prepare("SELECT COUNT(*) n FROM business_operations").get().n,0);
+ }finally{f.close();}
+});
+await test("the production release flag enables account-bound consolidation",async()=>{
+ const f=consolidationFixture();try {
+  f.env.environmentName="production";f.env.localWorkspacesEnabled="true";
+  const result=await(await f.send(f.body)).json();
+  assert.equal(result.committed,true);
+  assert.equal(result.detail.items.length,1);
+  assert.equal(f.db.prepare("SELECT owner_id FROM lists WHERE id=?").get(result.listId).owner_id,1);
  }finally{f.close();}
 });
 await test("a task from a different list cannot be changed through consolidation",async()=>{

@@ -25,7 +25,7 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 async function allowed(env: Env, caller: Caller): Promise<void> {
-  if (env.environmentName === "production") throw new ApiError("unavailable", "Local workspace consolidation is still in testing.");
+  if (env.environmentName === "production" && env.localWorkspacesEnabled !== "true") throw new ApiError("unavailable", "Local workspaces are not available on this server yet.");
   if (caller.listScope != null) throw new ApiError("forbidden", "Use your Studio account to consolidate local work.");
 }
 

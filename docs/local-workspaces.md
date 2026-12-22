@@ -1,6 +1,6 @@
-# Local workspaces (1.3 development)
+# Local workspaces (1.3)
 
-This feature is enabled in the Test build against staging. Production stays on 1.2.5 until acceptance and release activation.
+Version 1.3 supports local workspaces in the production plugin. Test builds use separate settings and staging. Your existing login, recovery drafts and saved requests stay where they are.
 
 ## Using the plugin
 

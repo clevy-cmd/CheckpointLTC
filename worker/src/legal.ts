@@ -50,6 +50,10 @@ export async function privacy(): Promise<Response> {
 <p><b>In game reports.</b> If a game owner sets up CheckpointLTC reports, the game can send me a player's UserId, username and the text they typed. Games must run that text through Roblox's text filter first.</p>
 <p>I never get your password or email. Place content is only sent when you choose to link it, include it in a report, or allow a connected AI app to read or change it.</p>
 
+<h2>Using the plugin locally</h2>
+<p>Use locally keeps lists, tasks and local preferences in Studio plugin settings on this computer without sending that workspace to my server. It does not back up or sync across computers. Download Guide only shows a public link; opening it needs internet.</p>
+<p>If you later log in with Roblox, the plugin compares your local work with your account. You review differences and planned changes before selected work is sent to the server. Local work associated with an account cannot be consolidated into a different account. Local files and device credentials are subject to the security of your computer and Studio.</p>
+
 <h2>AI apps you connect</h2>
 <p>AI connections are optional. You choose the app, its permissions and which lists it can use. Depending on those permissions, the app can read or change your lists, and a paired Studio session can share selected object details, script text, TODO results or other information you allow. My server relays those requests and results. Enabled permissions authorize the matching actions. Your AI app handles its own action confirmation prompts. You can pause or revoke a connection from AI connections in Settings.</p>
 <p>Your AI provider receives information returned to its app and handles it under its own terms and privacy policy. Only connect apps you trust, and avoid sharing secrets in tasks or scripts that an app can read.</p>
