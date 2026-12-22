@@ -4,6 +4,7 @@ local Config = require(script.Parent.Parent.Parent.Config)
 local Kit = require(script.Parent.Parent.Kit)
 local Maid = require(script.Parent.Parent.Parent.Core.Maid)
 local Theme = require(script.Parent.Parent.Theme)
+local TextChunks = require(script.Parent.Parent.Parent.Core.TextChunks)
 
 local GuiService = game:GetService("GuiService")
 local TextService = game:GetService("TextService")
@@ -644,7 +645,15 @@ export type PromptOptions = {
 }
 
 function Overlay.prompt(options: PromptOptions)
-	local multiline = options.multiline == true
+	local chunks = if options.readOnly then TextChunks.split(options.initial or "") else { options.initial or "" }
+	local page = 1
+	local paged = #chunks > 1
+	local multiline = options.multiline == true or paged
+	local bodyText = if paged
+		then (if options.review
+			then "Review every numbered part. "
+			else "Copy every part in order into one file. Add no spaces or line breaks between parts. ") .. (options.body or "")
+		else options.body
 	local compact = options.readOnly == true and options.review ~= true
 	local card, maid = Overlay.modalCard(if multiline then 0.66 else 0.4)
 	local titleHeight = if multiline then 0.11 else 0.18
@@ -661,9 +670,9 @@ function Overlay.prompt(options: PromptOptions)
 	})
 	title.Parent = card
 	local bodyLabel: TextLabel? = nil
-	if options.body then
+	if bodyText then
 		local body = Kit.label({
-			text = options.body,
+			text = bodyText,
 			role = "meta",
 			token = "subtext",
 			wrap = true,
@@ -684,7 +693,7 @@ function Overlay.prompt(options: PromptOptions)
 	local input = Kit.create("TextBox", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
-		Text = options.initial or "",
+		Text = chunks[page],
 		PlaceholderText = options.placeholder,
 		ClearTextOnFocus = false,
 		TextEditable = not options.readOnly,
@@ -770,7 +779,7 @@ function Overlay.prompt(options: PromptOptions)
 			submit()
 		end
 	end))
-	local promptButton: TextButton? = nil
+	local promptButtons: { TextButton } = {}
 	local function makeButton(text: string, primary: boolean, x: number, width: number, onClick: () -> ())
 		local button = Kit.hitbox({
 			Text = text,
@@ -785,9 +794,43 @@ function Overlay.prompt(options: PromptOptions)
 		button.FontFace = title.FontFace
 		button.TextSize = input.TextSize
 		maid:give(button.Activated:Connect(onClick))
-		promptButton = button
+		table.insert(promptButtons, button)
 	end
-	if options.readOnly and options.review then
+	local function showPage(nextPage: number)
+		page = math.clamp(nextPage, 1, #chunks)
+		input:ReleaseFocus()
+		input.Text = chunks[page]
+		input.CursorPosition = -1
+		input.SelectionStart = -1
+		fieldScroll.CanvasPosition = Vector2.zero
+		title.Text = options.title .. " (part " .. page .. " of " .. #chunks .. ")"
+	end
+	if paged then
+		makeButton("Previous", false, 0, if options.review then 0.23 else 0.30, function()
+			showPage(page - 1)
+		end)
+		makeButton(
+			"Next",
+			false,
+			if options.review then 0.25 else 0.32,
+			if options.review then 0.23 else 0.30,
+			function()
+				showPage(page + 1)
+			end
+		)
+		if options.review then
+			makeButton("Cancel", false, 0.5, 0.23, closeModal)
+			makeButton(options.confirm, true, 0.75, 0.25, function()
+				closeModal()
+				if options.onConfirm then
+					options.onConfirm(options.initial or "")
+				end
+			end)
+		else
+			makeButton(options.confirm, true, 0.64, 0.36, closeModal)
+		end
+		showPage(1)
+	elseif options.readOnly and options.review then
 		makeButton("Cancel", false, 0, 0.48, closeModal)
 		makeButton(options.confirm, true, 0.52, 0.48, function()
 			closeModal()
@@ -821,8 +864,8 @@ function Overlay.prompt(options: PromptOptions)
 		if bodyLabel then
 			bodyLabel.Parent = copyContent
 		end
-		if promptButton then
-			promptButton.Parent = copyContent
+		for _, button in promptButtons do
+			button.Parent = copyContent
 		end
 		local measuredWidth = 0
 		local function layoutCopy()
@@ -842,9 +885,14 @@ function Overlay.prompt(options: PromptOptions)
 				params:Destroy()
 				return if ok then bounds.Y / 0.9 + size * 0.5 else size * 1.8
 			end
-			local titleSize = measured(options.title, title.TextSize, width * 0.9, title.FontFace)
+			local titleSize = measured(
+				if paged then options.title .. " (part " .. #chunks .. " of " .. #chunks .. ")" else options.title,
+				title.TextSize,
+				width * 0.9,
+				title.FontFace
+			)
 			local bodySize = if bodyLabel
-				then measured(options.body or "", bodyLabel.TextSize, width * 0.9, bodyLabel.FontFace)
+				then measured(bodyText or "", bodyLabel.TextSize, width * 0.9, bodyLabel.FontFace)
 				else 0
 			if not card.Parent then
 				return
@@ -870,9 +918,9 @@ function Overlay.prompt(options: PromptOptions)
 			end
 			field.Position = UDim2.fromScale(0, y / innerHeight)
 			field.Size = UDim2.fromScale(1, fieldSize / innerHeight)
-			if promptButton then
-				promptButton.Position = UDim2.fromScale(0, (y + fieldSize + gap) / innerHeight)
-				promptButton.Size = UDim2.fromScale(1, buttonSize / innerHeight)
+			for _, button in promptButtons do
+				button.Position = UDim2.fromScale(button.Position.X.Scale, (y + fieldSize + gap) / innerHeight)
+				button.Size = UDim2.fromScale(button.Size.X.Scale, buttonSize / innerHeight)
 			end
 			fitInput()
 		end

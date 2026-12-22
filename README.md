@@ -64,6 +64,8 @@ Two people editing the same item: whoever saves second gets told someone changed
 
 Offline mode is optional. Each active window can queue up to 200 task changes. Changes older than seven days are kept for review rather than silently removed. Signing out pauses drafts for their original Roblox account. Review earlier-session drafts before recovering them, and close the original Studio window first. Studio settings are not transactional across windows; save warnings include recovery details you can copy.
 
+Large recovery copies and exports are shown in numbered parts. Copy every part in order into one file without adding spaces or line breaks between parts.
+
 Creating, copying or importing a list and submitting support use saved request identities. If a response is lost, **Review saved requests** checks the original outcome before retrying. A report with uncertain external delivery is not automatically sent again. Import files and attachment contents are not stored in the request reminder; recovery asks for the original file only when needed.
 
 ## Local validation
