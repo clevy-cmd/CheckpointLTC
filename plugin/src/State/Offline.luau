@@ -182,7 +182,9 @@ local function create(dependencies: any?)
 	end
 
 	function Offline.enabled(): boolean
-		return Store.get().display.offlineMode == true and not RunService:IsRunning()
+		return not (Client.isLocal and Client.isLocal())
+			and Store.get().display.offlineMode == true
+			and not RunService:IsRunning()
 	end
 
 	function Offline.isDown(): boolean

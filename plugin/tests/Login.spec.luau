@@ -59,5 +59,33 @@ return function(makeFixture)
 	)
 	fixture.Actions.shutdown()
 	table.insert(passed, "cancelled sign in preserves local mode")
+	for _, quick in { false, true } do
+		local f = makeFixture(quick)
+		f.Actions.startLogin()
+		waitFor(function()
+			return f.Client.started
+		end)
+		for _ = 1, 25 do
+			f.Actions.useLocally()
+			f.Actions.startLogin()
+		end
+		task.wait()
+		local calls = f.Client.calls
+		f.Actions.cancelLogin()
+		f.Client.release = true
+		waitFor(function()
+			return f.Client.finished == f.Client.calls
+		end)
+		assert(calls == 1, "Switching local mode started overlapping login requests")
+		assert(f.Store.get().mode == "local" and f.Store.get().phase == "ready", "Login switching lost local mode")
+		assert(f.savedKeys() == 0 and f.Store.get().login == nil, "An obsolete login saved credentials")
+		f.Actions.shutdown()
+		table.insert(
+			passed,
+			if quick
+				then "quick login and local switching keep one request"
+				else "browser login and local switching keep one request"
+		)
+	end
 	return passed
 end

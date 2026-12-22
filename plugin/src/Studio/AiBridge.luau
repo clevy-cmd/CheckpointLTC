@@ -533,7 +533,7 @@ function AiBridge.start(ctx: any, maid: any)
 					currentEpoch, currentPlace = epoch, game.PlaceId
 					nextConnect, nextPoll, wantPoll = 0, 0, true
 				end
-				if state.phase ~= "ready" then
+				if state.phase ~= "ready" or not Client.hasSession() then
 					closeStream()
 					transportState = "signedOut"
 					runtimeId = nil

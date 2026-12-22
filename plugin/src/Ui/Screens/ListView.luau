@@ -781,7 +781,7 @@ function ListView.new(ctx: any): any
 
 	function view.autoAssignMenu()
 		local listId = Store.get().listId
-		if listId then
+		if listId and Actions.requireOnline("Automatic task assignments") then
 			Dropdown.open(Menus.autoAssign(listId))
 		end
 	end
@@ -833,7 +833,12 @@ function ListView.new(ctx: any): any
 				text = if #(detail.list.autoAssignees or {}) > 0
 					then "Auto assign new tasks (on)"
 					else "Auto assign new tasks",
-				items = Menus.autoAssign(listId),
+				items = if state.mode == "local" then nil else Menus.autoAssign(listId),
+				run = if state.mode == "local"
+					then function()
+						Actions.requireOnline("Automatic task assignments")
+					end
+					else nil,
 			})
 		end
 		add("Duplicate list", function()
@@ -941,11 +946,14 @@ function ListView.new(ctx: any): any
 		Actions.exportList(listId, format, function(url)
 			Overlay.prompt({
 				title = "Export ready",
-				body = "Copy this link and open it in your browser to download the file. It works for 10 minutes.",
+				body = if Store.get().mode == "local"
+					then "Copy these contents into a file on your computer. No upload is needed."
+					else "Copy this link and open it in your browser to download the file. It works for 10 minutes.",
 				placeholder = "",
 				initial = url,
 				confirm = "Done",
-				maxLength = 500,
+				maxLength = if Store.get().mode == "local" then #url else 500,
+				multiline = Store.get().mode == "local",
 				readOnly = true,
 			})
 		end)
@@ -1002,7 +1010,15 @@ function ListView.new(ctx: any): any
 			end
 			if editable then
 				divider()
-				table.insert(items, { text = "Assign", items = Menus.assign(itemId) })
+				table.insert(items, {
+					text = "Assign",
+					items = if state.mode == "local" then nil else Menus.assign(itemId),
+					run = if state.mode == "local"
+						then function()
+							Actions.requireOnline("Task assignments")
+						end
+						else nil,
+				})
 				table.insert(items, { text = "Priority", items = Menus.priority(itemId) })
 				table.insert(items, { text = "Label", items = Menus.label(itemId) })
 				table.insert(items, { text = "Move to section", items = Menus.section(itemId) })

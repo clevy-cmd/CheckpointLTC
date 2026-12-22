@@ -906,6 +906,102 @@ await test("repeated task events deduplicate while mixed or missing history fall
 });
 
 
+function consolidationFixture() {
+  const f = fixture();
+  const routes = modules({ [resolve(root, "src/users.ts")]: { usersById: async () => new Map() } })("src/routes/consolidation.ts");
+  f.send = (body, key = "local-sync:fixture-request", userId = 1) => routes.step(new Request("https://fixture.invalid/v1/local/step", {
+    method: "POST", headers: { "x-checkpoint-operation": key }, body: JSON.stringify(body),
+  }), f.env, { userId });
+  f.routes = routes;
+  f.body = { localListId: "local-list:fixture0001", listFields: { title: "Local list" }, tasks: [
+    { kind: "addItem", localItemId: "local-task:fixture0001", fields: { text: "Local task", done: true, notes: "Keep these notes", priority: 2 } },
+  ] };
+  return f;
+}
+
+await test("local consolidation creates list and tasks with persistent identities", async () => {
+ const f=consolidationFixture();try {
+  const result=await (await f.send(f.body)).json();
+  assert.equal(result.committed,true);assert.equal(result.detail.items.length,1);
+  assert.equal(result.detail.items[0].text,"Local task");assert.equal(result.detail.items[0].notes,"Keep these notes");
+  assert.equal(result.detail.items[0].done,true);assert.equal(result.detail.list.doneCount,1);
+  assert.equal(result.bindings[f.body.localListId],result.listId);
+  assert.equal(result.bindings[f.body.tasks[0].localItemId],result.detail.items[0].id);
+ } finally {f.close();}
+});
+await test("retrying a lost consolidation response creates no duplicate resources",async()=>{
+ const f=consolidationFixture();try {
+  const first=await(await f.send(f.body)).json();const repeated=await(await f.send(f.body)).json();
+  assert.equal(first.listId,repeated.listId);assert.equal(repeated.detail.items.length,1);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM lists").get().n,2);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM items").get().n,1);
+ }finally{f.close();}
+});
+await test("consolidation request identities cannot be reused for different content",async()=>{
+ const f=consolidationFixture();try {
+  await f.send(f.body);const changed=structuredClone(f.body);changed.listFields.title="Different";
+  await assert.rejects(f.send(changed),/different content/);
+ }finally{f.close();}
+});
+await test("stale list review rolls back every task mapping and retry receipt",async()=>{
+ const f=consolidationFixture();try {
+  const body={...f.body,remoteListId:"fixturelist",expectedRevision:0};
+  await assert.rejects(f.send(body),/online work changed/);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM items").get().n,0);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM business_operations").get().n,0);
+  assert.equal(f.db.prepare("SELECT revision FROM lists WHERE id='fixturelist'").get().revision,1);
+ }finally{f.close();}
+});
+await test("stale task review rolls back the list revision and earlier writes",async()=>{
+ const f=consolidationFixture();try {
+  f.db.exec("INSERT INTO items(id,list_id,text,position,created_by,updated_by,created_at,updated_at) VALUES('existingtask','fixturelist','Original',1,1,1,0,0)");
+  const body={localListId:f.body.localListId,remoteListId:"fixturelist",expectedRevision:1,tasks:[
+   f.body.tasks[0],{kind:"updateItem",localItemId:"local-task:existingtask",remoteItemId:"existingtask",expectedVersion:0,fields:{text:"Must not overwrite"}}
+  ]};
+  await assert.rejects(f.send(body),/online work changed/);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM items").get().n,1);
+  assert.equal(f.db.prepare("SELECT text FROM items WHERE id='existingtask'").get().text,"Original");
+  assert.equal(f.db.prepare("SELECT revision FROM lists WHERE id='fixturelist'").get().revision,1);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM business_operations").get().n,0);
+ }finally{f.close();}
+});
+await test("a local identity cannot be uploaded again under a fresh request identifier",async()=>{
+ const f=consolidationFixture();try {
+  const first=await(await f.send(f.body)).json();
+  await assert.rejects(f.send({...f.body,expectedRevision:first.detail.revision},"local-sync:second-request"),/already consolidated/);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM items").get().n,1);
+ }finally{f.close();}
+});
+await test("consolidation cannot write another owner's list",async()=>{
+ const f=consolidationFixture();try {
+  await assert.rejects(f.send({...f.body,remoteListId:"fixturelist",expectedRevision:1},"local-sync:foreign-request",2),/no longer have access/);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM items").get().n,0);
+ }finally{f.close();}
+});
+await test("consolidation bindings are private to the authenticated account",async()=>{
+ const f=consolidationFixture();try {
+  await f.send(f.body);
+  const read=(userId)=>f.routes.bindings(new Request("https://fixture.invalid",{method:"POST",body:JSON.stringify({ids:[f.body.localListId]})}),f.env,{userId});
+  assert.equal(Object.keys((await(await read(1)).json()).bindings).length,1);
+  assert.equal(Object.keys((await(await read(2)).json()).bindings).length,0);
+ }finally{f.close();}
+});
+await test("consolidation remains unavailable on production during development",async()=>{
+ const f=consolidationFixture();try {
+  f.env.environmentName="production";
+  await assert.rejects(f.send(f.body),/still in testing/);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM business_operations").get().n,0);
+ }finally{f.close();}
+});
+await test("a task from a different list cannot be changed through consolidation",async()=>{
+ const f=consolidationFixture();try {
+  const first=await(await f.send(f.body)).json();
+  await assert.rejects(f.send({localListId:"local-list:otherlocal",remoteListId:"fixturelist",expectedRevision:1,tasks:[{kind:"deleteItem",localItemId:"local-task:otherlocal",remoteItemId:first.detail.items[0].id,expectedVersion:1}]},"local-sync:cross-list-request"),/online work changed/);
+  assert.equal(f.db.prepare("SELECT deleted_at FROM items").get().deleted_at,null);
+ }finally{f.close();}
+});
+
+
 await test("list owner cannot be removed by an admin or by self", async () => {
  const f=fixture(); try {
   f.db.prepare("INSERT INTO members VALUES('fixturelist',2,'admin',0)").run();

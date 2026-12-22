@@ -7,6 +7,7 @@ import * as legal from "./legal";
 import { logo } from "./pages";
 import { serveMedia } from "./media";
 import * as lists from "./routes/lists";
+import * as consolidation from "./routes/consolidation";
 import * as items from "./routes/items";
 import * as sharing from "./routes/sharing";
 import * as preferences from "./routes/preferences";
@@ -72,6 +73,8 @@ const routes: Route[] = [
   { method: "POST", pattern: at("/v1/game/reports"), auth: false, handler: games.receiveGameReport, limiter: "none", skipIpLimit: true },
 
   { method: "GET", pattern: at("/v1/me"), auth: true, handler: me },
+  { method: "POST", pattern: at("/v1/local/bindings"), auth: true, handler: consolidation.bindings },
+  { method: "POST", pattern: at("/v1/local/step"), auth: true, handler: consolidation.step },
   { method: "GET", pattern: at("/v1/operations/((?:[A-Za-z0-9:_-]|%[0-9A-Fa-f]{2}){8,160})"), auth: true, handler: operationStatus },
   { method: "POST", pattern: at("/v1/poll"), auth: true, handler: poll },
   { method: "GET", pattern: at("/v1/preferences"), auth: true, handler: preferences.getPreferences },

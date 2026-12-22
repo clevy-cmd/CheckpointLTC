@@ -5,6 +5,7 @@ local HttpService = game:GetService("HttpService")
 local Auth = require(script.Parent.Auth)
 local Config = require(script.Parent.Parent.Config)
 local Http = require(script.Parent.Http)
+local Signal = require(script.Parent.Parent.Core.Signal)
 
 export type Result = Http.Result
 
@@ -16,11 +17,30 @@ Client.unreachable = Http.unreachable
 
 local session = { userId = 0, key = nil :: string? }
 local epoch = 0
+local localClient: any = nil
+
+Client.onlineRequired = Signal.new() :: Signal.Signal<string>
+Client.localChanged = Signal.new() :: Signal.Signal<any>
+
+function Client.isLocal(): boolean
+	return localClient ~= nil
+end
+
+function Client.resolveLocalListId(id: string): string
+	return if localClient and localClient.resolveListId then localClient.resolveListId(id) else id
+end
+
+function Client.setLocal(provider: any)
+	epoch += 1
+	session.key = nil
+	localClient = provider
+end
 
 function Client.setSession(userId: number, key: string?)
 	epoch += 1
 	session.userId = userId
 	session.key = key
+	localClient = nil
 end
 
 function Client.generation(): number
@@ -143,6 +163,23 @@ local function validResponse(method: string, path: string, data: any, payload: a
 		return false
 	end
 	local route = string.match(path, "^[^?]+") or path
+	if route == "/v1/local/bindings" or route == "/v1/local/step" then
+		if type(data.bindings) ~= "table" then
+			return false
+		end
+		for id, remoteId in data.bindings do
+			if type(id) ~= "string" or type(remoteId) ~= "string" then
+				return false
+			end
+		end
+		if route == "/v1/local/bindings" then
+			return true
+		end
+		return data.committed == true
+			and type(data.listId) == "string"
+			and type(data.deleted) == "boolean"
+			and (data.deleted and data.detail == nil or not data.deleted and validDetail(data.detail))
+	end
 	if route == "/v1/login/start" then
 		return type(data.code) == "string"
 			and #data.code > 0
@@ -333,6 +370,18 @@ local function validResponse(method: string, path: string, data: any, payload: a
 end
 
 local function authed(method: string, path: string, payload: any?, options: Http.Options?): Result
+	if localClient then
+		local provider, started = localClient, epoch
+		local result = provider.request(method, path, payload)
+		result.requestEpoch = started
+		if started == epoch and provider.status then
+			Client.localChanged:fire(provider.status())
+		end
+		if started == epoch and not result.ok and result.error.code == "online_required" then
+			Client.onlineRequired:fire(result.error.message)
+		end
+		return result
+	end
 	local key = session.key
 	if not key then
 		return { ok = false, error = { code = "unauthorized", message = "Not signed in yet.", status = 401 } }
@@ -383,7 +432,21 @@ function Client.ai(method: string, path: string, fields: any?): Result
 end
 
 function Client.meta(): Result
+	if Client.isLocal() or Config.localWorkspaces and not Client.hasSession() then
+		return {
+			ok = false,
+			error = { code = "online_required", message = "Log in with Roblox to check for updates.", status = 0 },
+		}
+	end
 	return open("GET", "/v1/meta")
+end
+
+function Client.localBindings(ids: { string }): Result
+	return authed("POST", "/v1/local/bindings", { ids = ids })
+end
+
+function Client.consolidate(fields: any, operationId: string): Result
+	return authed("POST", "/v1/local/step", fields, { operationId = operationId, attempts = 1 })
 end
 function Client.loginStart(userId: number): Result
 	return open("POST", "/v1/login/start", { userId = userId })

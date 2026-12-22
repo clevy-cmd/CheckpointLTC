@@ -95,3 +95,7 @@ Get CheckpointLTC from its Creator Store page or the link in my [Discord](https:
 ## Licence
 
 You can read this code, but not copy, reupload or sell it. See [LICENSE](LICENSE).
+
+## Local workspace development
+
+The 1.3 local workspace feature is enabled only in the Test build against staging. See [local workspace behavior and acceptance](docs/local-workspaces.md). Production release activation remains separate.

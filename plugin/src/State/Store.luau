@@ -5,7 +5,8 @@ local Signal = require(script.Parent.Parent.Core.Signal)
 export type Role = "owner" | "admin" | "editor" | "viewer"
 export type Phase = "booting" | "signedOut" | "login" | "ready"
 export type View =
-	"list"
+	"consolidation"
+	| "list"
 	| "myTasks"
 	| "notifications"
 	| "search"
@@ -104,6 +105,11 @@ export type OfflineStatus = {
 }
 
 export type State = {
+	mode: string,
+	consolidation: any?,
+	localStorageWarning: boolean?,
+	localPending: boolean?,
+	localConflicts: number?,
 	ai: any?,
 	phase: Phase,
 	userId: number,
@@ -193,6 +199,7 @@ Store.defaultPrefs = defaultPrefs
 Store.defaultDisplay = defaultDisplay
 
 local state: State = {
+	mode = "online",
 	phase = "booting",
 	userId = 0,
 	environment = "production",

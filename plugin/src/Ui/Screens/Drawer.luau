@@ -327,7 +327,7 @@ function Drawer.new(ctx: any): any
 		assignButton = Controls.button({
 			text = if #names == 0 then "Nobody" else table.concat(names, ", "),
 			onClick = function()
-				if editable then
+				if editable and Actions.requireOnline("Task assignments") then
 					Dropdown.open(Menus.assign(item.id), assignButton.root)
 				end
 			end,
@@ -502,6 +502,12 @@ function Drawer.new(ctx: any): any
 						Actions.addComment(item.id, text)
 					end,
 				}, contentMaid)
+				contentMaid:give(composer.input.Focused:Connect(function()
+					if Client.isLocal() then
+						composer.input:ReleaseFocus(false)
+						Actions.requireOnline("Comments")
+					end
+				end))
 				stack:add(composerRow, Kit.rows.composer)
 				local mentionHint = Kit.label({
 					text = "Mention people on this list with @username. They get a notification.",

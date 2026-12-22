@@ -8,6 +8,7 @@ local AiBridge = require(script.Parent.Parent.Studio.AiBridge)
 local AiConnections = require(script.Parent.Screens.AiConnections)
 local CommandBar = require(script.Parent.Components.CommandBar)
 local Config = require(script.Parent.Parent.Config)
+local Consolidation = require(script.Parent.Screens.Consolidation)
 local Client = require(script.Parent.Parent.Api.Client)
 local Files = require(script.Parent.Parent.Studio.Files)
 local Drawer = require(script.Parent.Screens.Drawer)
@@ -145,6 +146,20 @@ function App.mount(
 		if state.phase ~= "ready" then
 			return nil, nil, "subtext", nil
 		end
+		if state.mode == "local" then
+			if (state.localConflicts or 0) > 0 then
+				return "Local changes need a choice", "Review", "warning", App.reviewLocalConflicts
+			end
+			if state.localStorageWarning then
+				return "Local save needs attention. Keep this window open.", "Review", "warning", App.localStorageMenu
+			end
+			return if state.localStorageWarning
+				then "Local save needs attention. Keep this window open."
+				else "Local workspace · Saved on this computer",
+				"Log in with Roblox",
+				"subtext",
+				Actions.startLogin
+		end
 		if status.conflicts > 0 then
 			return if status.storageWarning
 				then "Studio could not confirm saving. Keep this window open."
@@ -194,6 +209,12 @@ function App.mount(
 				"subtext",
 				Actions.syncNow
 		end
+		if (state.localConflicts or 0) > 0 then
+			return "Saved local changes need a choice", "Review", "warning", App.reviewLocalConflicts
+		end
+		if state.localPending then
+			return "Local work is ready to consolidate", "Review", "subtext", Actions.reviewConsolidation
+		end
 		return nil, nil, "subtext", nil
 	end
 
@@ -223,6 +244,8 @@ function App.mount(
 		App.openCommandBar(ctx)
 	end
 	ctx.reviewSavedRequests = App.reviewSavedRequests
+	ctx.copyLocalBackup = App.copyLocalBackup
+	ctx.reviewLocalConflicts = App.reviewLocalConflicts
 	ctx.scanTodos = function()
 		task.spawn(function()
 			Actions.toast("info", "Scanning scripts for TODO comments.")
@@ -270,6 +293,7 @@ function App.mount(
 	local settingsView = Settings.new(ctx)
 	settingsView.root.Parent = main
 	local pages = {
+		consolidation = Consolidation.new(ctx),
 		myTasks = Pages.myTasks(ctx),
 		notifications = Pages.notifications(ctx),
 		search = Pages.search(ctx),
@@ -452,6 +476,26 @@ function App.mount(
 		Overlay.toast(kind, text, action)
 	end)
 	maid:give(toastConnection.disconnect)
+	local loginPromptOpen = false
+	maid:give(Actions.onlineRequired:connect(function()
+		if loginPromptOpen then
+			return
+		end
+		loginPromptOpen = true
+		Overlay.confirm({
+			title = "Log in to use this feature",
+			body = "This feature needs an online account. Log in with Roblox to continue. Your local work will stay saved.",
+			confirm = "Log in with Roblox",
+			cancel = "Continue using locally",
+			onConfirm = function()
+				loginPromptOpen = false
+				Actions.startLogin()
+			end,
+			onCancel = function()
+				loginPromptOpen = false
+			end,
+		})
+	end).disconnect)
 	local contentConnection = Actions.contentChanged:connect(function()
 		lock:contentChanged()
 	end)
@@ -644,6 +688,61 @@ function App.reviewSavedRequests()
 		return
 	end
 	Dropdown.open(items)
+end
+
+function App.copyLocalBackup()
+	local contents = Actions.localBackup()
+	if not contents then
+		Actions.toast("info", "There is no local workspace to copy yet.")
+		return
+	end
+	Overlay.prompt({
+		title = "Local recovery copy",
+		body = "Select and copy these contents into a JSON file on your computer. Keep this window open if a save has not been confirmed.",
+		placeholder = "",
+		initial = contents,
+		readOnly = true,
+		multiline = true,
+		maxLength = #contents,
+		confirm = "Done",
+	})
+end
+
+function App.localStorageMenu()
+	Dropdown.open({
+		{ text = "Retry the local save", run = Actions.retryLocalSave },
+		{ text = "", divider = true },
+		{ text = "Copy a recovery backup", run = App.copyLocalBackup },
+	})
+end
+
+function App.reviewLocalConflicts()
+	local issue = Actions.localConflicts()[1]
+	if not issue then
+		return
+	end
+	local function show(value: any): string
+		if value == nil then
+			return "Not set"
+		end
+		if type(value) == "table" then
+			return tostring(value.title or value.text or "A saved copy of this list")
+		end
+		return tostring(value)
+	end
+	Overlay.confirm({
+		title = "Two local changes need a choice",
+		body = "First saved: " .. show(issue.online) .. "\n\nOther saved: " .. show(issue.localValue),
+		confirm = "Keep other saved",
+		cancel = "Keep first saved",
+		tall = true,
+		onConfirm = function()
+			Actions.resolveLocalConflict(issue, true)
+		end,
+		onCancel = function()
+			Actions.resolveLocalConflict(issue, false)
+		end,
+	})
 end
 
 function App.reviewDrafts()

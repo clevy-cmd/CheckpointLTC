@@ -261,6 +261,9 @@ function Shell.sidebar(ctx: any): any
 	local versionHit =
 		Kit.hitbox({ Position = versionLabel.Position, Size = versionLabel.Size, ZIndex = 46, Parent = footer })
 	maid:give(versionHit.Activated:Connect(function()
+		if not Actions.requireOnline("Update notices") then
+			return
+		end
 		if shownUpdate then
 			Actions.showView("notifications")
 			Actions.setNotificationTab("updates")

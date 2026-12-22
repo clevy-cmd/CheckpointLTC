@@ -116,5 +116,37 @@ return function(Client, Http)
 		response({ userId = 2, key = "synthetic" })
 		invalid(Client.testRegister(1))
 	end)
+	test("local requests and update checks cannot reach HTTP", function()
+		local calls = 0
+		Client.setLocal({
+			request = function()
+				calls += 1
+				return { ok = true, status = 200, data = {} }
+			end,
+		})
+		Http.before = function()
+			error("Local mode attempted a network request")
+		end
+		Client.home()
+		Client.me()
+		Client.ai("GET", "/connections")
+		local meta = Client.meta()
+		assert(
+			calls == 3 and not meta.ok and meta.error.code == "online_required",
+			"A local request escaped its provider"
+		)
+		assert(not Client.hasSession(), "Local mode retained an active cloud session")
+		Http.before = nil
+		Client.setSession(1, "synthetic-key-no-network")
+	end)
+	test("late local responses cannot enter a newer cloud session", function()
+		Client.setLocal({
+			request = function()
+				Client.setSession(2, "other-synthetic-key")
+				return { ok = true, status = 200, data = {} }
+			end,
+		})
+		assert(not Client.isResultCurrent(Client.home()), "A local response crossed into a new cloud session")
+	end)
 	return { passed = #passed, cases = passed }
 end

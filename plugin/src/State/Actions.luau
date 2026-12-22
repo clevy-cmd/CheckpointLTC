@@ -9,6 +9,10 @@ local Offline = require(script.Parent.Offline)
 local Preferences = require(script.Parent.Preferences)
 local PendingRequests = require(script.Parent.PendingRequests)
 local RequestRunner = require(script.Parent.RequestRunner)
+local LocalClient = require(script.Parent.Parent.Api.LocalClient)
+local LocalWorkspace = require(script.Parent.LocalWorkspace)
+local Consolidation = require(script.Parent.Consolidation)
+local Reconciliation = require(script.Parent.Reconciliation)
 local Signal = require(script.Parent.Parent.Core.Signal)
 local Store = require(script.Parent.Store)
 local Time = require(script.Parent.Parent.Core.Time)
@@ -24,6 +28,28 @@ local Actions = {}
 
 Actions.toasted = Signal.new() :: Signal.Signal<ToastKind, string, ToastAction?>
 Actions.contentChanged = Signal.new() :: Signal.Signal<>
+Actions.onlineRequired = Signal.new() :: Signal.Signal<string>
+
+local localWorkspace: any = nil
+local consolidation: any = nil
+
+function Actions.requireOnline(feature: string): boolean
+	if Client.isLocal() then
+		Actions.onlineRequired:fire(feature)
+		return false
+	end
+	return true
+end
+
+local onlinePrompt = Client.onlineRequired:connect(function(message)
+	Actions.onlineRequired:fire(message)
+end)
+local localStatus = Client.localChanged:connect(function(status)
+	local state = Store.get()
+	if state.localStorageWarning ~= status.storageWarning or state.localConflicts ~= #status.conflicts then
+		Store.set({ localStorageWarning = status.storageWarning, localConflicts = #status.conflicts })
+	end
+end)
 
 local alive = true
 -- Remember the account now. If this runs after a new login, do not send
@@ -124,6 +150,10 @@ local function signOutLocally(patch: { [string]: any }?)
 	Auth.saveKey(userId, nil)
 	Client.setSession(userId, nil)
 	local reset: { [string]: any } = {
+		mode = "online",
+		localPending = false,
+		localConflicts = 0,
+		names = {},
 		phase = "signedOut",
 		home = nil,
 		detail = nil,
@@ -138,7 +168,29 @@ local function signOutLocally(patch: { [string]: any }?)
 		reset[key] = value
 	end
 	Store.set(reset)
-	Store.clear("home", "detail", "listId", "drawerItemId", "me")
+	if Config.localWorkspaces then
+		Auth.setSetting("workspaceMode", nil)
+	end
+	Store.clear(
+		"busyMessage",
+		"home",
+		"detail",
+		"listId",
+		"drawerItemId",
+		"me",
+		"comments",
+		"myTasks",
+		"searchResults",
+		"trash",
+		"notifications",
+		"activity",
+		"reports",
+		"sessions",
+		"gameKeys",
+		"newGameKey",
+		"todoResults",
+		"consolidation"
+	)
 end
 
 local function handleCommonFailure(result: Result): boolean
@@ -146,6 +198,9 @@ local function handleCommonFailure(result: Result): boolean
 		return true
 	end
 	local code = errorCode(result)
+	if code == "online_required" then
+		return true
+	end
 	if code == "unauthorized" then
 		signOutLocally()
 		Actions.toast("error", "Your sign in expired. Log in with Roblox again to continue.")
@@ -167,6 +222,15 @@ end
 
 local function fail(result: Result)
 	if handleCommonFailure(result) then
+		return
+	end
+	if errorCode(result) == "local_storage" and Client.isLocal() then
+		Actions.toast("warning", errorMessage(result))
+		Actions.refreshHome(true)
+		local listId = Store.get().listId
+		if listId then
+			Actions.loadDetail(listId, true)
+		end
 		return
 	end
 	if Offline.enabled() and Offline.unreachable(result) then
@@ -204,6 +268,9 @@ local function rememberPeople(people: { any }?)
 end
 
 function Actions.resolveNames(ids: { number })
+	if Client.isLocal() then
+		return
+	end
 	local missing = {}
 	local names = Store.get().names
 	for _, id in ids do
@@ -353,6 +420,12 @@ local function applyDetail(data: any, readStarted: number?): boolean
 	local detail = Offline.overlay(mergeDetail(data :: Detail)) :: Detail
 	sortItems(detail.items)
 	Offline.rememberDetail(detail)
+	if Config.localWorkspaces and not Client.isLocal() and localWorkspace and detail.role == "owner" then
+		local saved = localWorkspace.capture(data, Store.get().userId)
+		if not saved then
+			Store.set({ localStorageWarning = true })
+		end
+	end
 	rememberPeople(data.people)
 	local ids = table.clone(detail.list.autoAssignees or {})
 	for _, item in detail.items do
@@ -490,6 +563,9 @@ local requestRunner = RequestRunner.new(pendingRequests)
 local lastRequestScan = 0
 
 function Actions.refreshSavedRequests(force: boolean?)
+	if Client.isLocal() then
+		return
+	end
 	if Store.get().phase ~= "ready" or not force and os.clock() - lastRequestScan < 60 then
 		return
 	end
@@ -524,6 +600,18 @@ function Actions.loadPreferences()
 end
 
 function Actions.setPreference(key: string, value: any)
+	if Client.isLocal() then
+		local result = Client.savePreferences({ [key] = value })
+		if result.ok then
+			local prefs = table.clone(Store.get().prefs)
+			prefs[key] = value
+			Store.set({ prefs = prefs })
+			changed()
+		else
+			fail(result)
+		end
+		return
+	end
 	preferences.set(key, value)
 end
 
@@ -566,6 +654,9 @@ function Actions.loadDisplay()
 end
 
 function Actions.setDisplay(key: string, value: any)
+	if key == "offlineMode" and not Actions.requireOnline("Online recovery settings") then
+		return
+	end
 	local display = table.clone(Store.get().display) :: any
 	display[key] = value
 	Store.set({ display = display })
@@ -771,7 +862,14 @@ function Actions.offlineSavedLists(): number
 end
 
 local function afterSignIn()
-	Store.set({ phase = "ready", needsPurchase = false })
+	Store.set({ phase = "ready", needsPurchase = false, mode = "online" })
+	if Config.localWorkspaces then
+		local userId = Store.get().userId
+		localWorkspace = LocalWorkspace.new(tostring(userId))
+		Auth.setSetting("workspaceMode", "online")
+		spawnCurrent(loadMeta)
+		delayCurrent(0.2, Actions.prepareLocalAccount)
+	end
 	Actions.refreshSavedRequests(true)
 	startOffline(Store.get().userId)
 	delayCurrent(1, Offline.flush)
@@ -782,7 +880,7 @@ local function afterSignIn()
 	Actions.loadNotifications()
 	Actions.loadMyTasks()
 	local last = Auth.getSetting(Config.settingKeys.lastListPrefix .. tostring(Store.get().userId))
-	if type(last) == "string" and last ~= "" then
+	if type(last) == "string" and last ~= "" and string.sub(last, 1, 11) ~= "local-list:" then
 		if panelOpen then
 			Actions.openList(last)
 		else
@@ -807,7 +905,12 @@ function Actions.boot()
 	local userId = Auth.currentUserId()
 	Store.set({ userId = userId })
 	Actions.loadDisplay()
-	spawnCurrent(loadMeta)
+	if not Config.localWorkspaces then
+		spawnCurrent(loadMeta)
+	elseif Auth.getSetting("workspaceMode") == "local" then
+		Actions.useLocally()
+		return
+	end
 	if userId <= 0 then
 		Store.set({ phase = "signedOut" })
 		return
@@ -823,7 +926,262 @@ end
 
 local loginAttempt = 0
 
+function Actions.useLocally()
+	if not Config.localWorkspaces then
+		return
+	end
+	loginAttempt += 1
+	Offline.pause()
+	Debounce.reset()
+	local userId = Auth.currentUserId()
+	local scope = if userId > 0 then tostring(userId) else "guest"
+	localWorkspace = LocalWorkspace.new(scope)
+	Client.setLocal(LocalClient.new(localWorkspace, userId))
+	local saved = localWorkspace.read()
+	local prefs = table.clone(Store.defaultPrefs)
+	for key, value in saved.prefs do
+		prefs[key] = value
+	end
+	Store.clear(
+		"login",
+		"busyMessage",
+		"home",
+		"detail",
+		"listId",
+		"drawerItemId",
+		"me",
+		"homeError",
+		"detailError",
+		"consolidation",
+		"comments",
+		"myTasks",
+		"searchResults",
+		"trash",
+		"notifications",
+		"activity",
+		"reports",
+		"sessions",
+		"gameKeys",
+		"newGameKey",
+		"todoResults",
+		"labelFilter"
+	)
+	Store.set({
+		phase = "ready",
+		mode = "local",
+		userId = userId,
+		view = "empty",
+		prefs = prefs,
+		environment = "local",
+		needsPurchase = false,
+		pendingRequests = 0,
+		requestStorageWarning = false,
+		localStorageWarning = localWorkspace.warning(),
+		localConflicts = #saved.conflicts,
+		localPending = false,
+		searchQuery = "",
+		freshNotifications = {},
+		notificationSelected = {},
+		seenDue = {},
+		names = {},
+		offline = { down = false, waiting = 0, syncing = false, conflicts = 0, attention = 0 },
+	})
+	if not Auth.setSetting("workspaceMode", "local") then
+		Actions.toast("warning", "Studio could not save your startup choice. Your local workspace is still available.")
+	end
+	Actions.refreshHome()
+	Actions.loadMe()
+	local last = Auth.getSetting("localLastList:" .. scope)
+	if type(last) == "string" then
+		local destination = Client.resolveLocalListId(last)
+		for _, list in saved.lists do
+			if list.id == destination and not list.deleted and not list.purged and not list.localOnly then
+				Actions.openList(destination)
+				break
+			end
+		end
+	end
+end
+
+function Actions.localBackup(): string?
+	if not localWorkspace then
+		return nil
+	end
+	local ok, contents = pcall(localWorkspace.export)
+	if not ok then
+		Actions.toast("warning", "The recovery copy could not be prepared. Keep this window open.")
+		return nil
+	end
+	return contents
+end
+
+function Actions.retryLocalSave()
+	if not localWorkspace then
+		return
+	end
+	local saved, problem = localWorkspace.commit("save", nil, nil, {})
+	Store.set({ localStorageWarning = localWorkspace.warning() })
+	if not saved then
+		Actions.toast("warning", problem or "Studio could not confirm saving.")
+	end
+	Actions.refresh(false)
+	Store.set({ localConflicts = #localWorkspace.read().conflicts })
+end
+
+function Actions.localConflicts(): { any }
+	return if localWorkspace then localWorkspace.read().conflicts else {}
+end
+
+function Actions.resolveLocalConflict(issue: any, keepOther: boolean)
+	if not localWorkspace then
+		return
+	end
+	localWorkspace.refresh()
+	local reviewed = nil
+	for _, current in localWorkspace.read().conflicts do
+		if current.id == issue.id then
+			reviewed = current
+		end
+	end
+	if not reviewed or not Reconciliation.equal(reviewed, issue) then
+		Actions.toast("info", "The saved changes changed again. Review the current versions before choosing.")
+		Store.set({ localConflicts = #localWorkspace.read().conflicts })
+		return
+	end
+	local value = if keepOther then issue.localValue else issue.online
+	local saved, problem
+	if issue.field then
+		saved, problem =
+			localWorkspace.commit("resolve", issue.listId, issue.itemId, { [issue.field] = value }, issue.id)
+	else
+		saved, problem = localWorkspace.commit("resolveSnapshot", issue.listId, nil, { list = value }, issue.id)
+	end
+	if not saved then
+		Actions.toast("warning", problem or "This choice could not be saved.")
+		return
+	end
+	Actions.refresh(false)
+	Store.set({ localConflicts = #localWorkspace.read().conflicts })
+end
+
+function Actions.prepareLocalAccount(cacheOnly: boolean?)
+	if not Config.localWorkspaces or not Client.hasSession() or not localWorkspace then
+		return
+	end
+	local account = Client.me()
+	if not resultCurrent(account) or not account.ok or account.data.userId ~= Store.get().userId then
+		return
+	end
+	local userId = account.data.userId
+	local guest = LocalWorkspace.new("guest")
+	local guestData = guest.read()
+	if #guestData.lists > 0 and (not guestData.accountId or guestData.accountId == userId) then
+		local claimed = guestData.accountId == userId or guest.commit("claim", nil, nil, { accountId = userId })
+		if claimed then
+			local adopted = localWorkspace.adopt(guest.read(), userId)
+			if not adopted then
+				Store.set({ localStorageWarning = true })
+				return
+			end
+		end
+	end
+	local dirty = false
+	for _, list in localWorkspace.read().lists do
+		if list.localOnly or list.aliasOf then
+			continue
+		end
+		dirty = dirty or list.dirty or not list.remoteId
+		for _, item in list.items do
+			dirty = dirty or (not item.localOnly and item.dirty)
+		end
+	end
+	Store.set({ localPending = dirty == true })
+	if dirty and not cacheOnly then
+		Actions.reviewConsolidation()
+		return
+	end
+	local home = Client.home()
+	if not resultCurrent(home) or not home.ok then
+		return
+	end
+	for _, summary in home.data.mine do
+		if summary.role ~= "owner" then
+			continue
+		end
+		local result = Client.getList(summary.id)
+		if not resultCurrent(result) then
+			return
+		end
+		if result.ok then
+			local saved = localWorkspace.capture(result.data, userId)
+			if not saved then
+				Store.set({ localStorageWarning = true })
+				return
+			end
+		end
+	end
+end
+
+function Actions.reviewConsolidation()
+	if not Config.localWorkspaces or not Client.hasSession() or not localWorkspace then
+		return
+	end
+	local recovery = Store.get().offline
+	if recovery.waiting > 0 or recovery.syncing or recovery.conflicts > 0 or recovery.attention > 0 then
+		Actions.toast("info", "Finish reviewing your saved recovery work before consolidating local lists.")
+		return
+	end
+	consolidation = Consolidation.new(localWorkspace, function(status)
+		Store.set({
+			consolidation = status,
+			localConflicts = #localWorkspace.read().conflicts,
+			localStorageWarning = localWorkspace.warning(),
+		})
+		if status.stage == "complete" then
+			Store.set({ localPending = false })
+			Actions.refreshHome(true)
+			spawnCurrent(function()
+				Actions.prepareLocalAccount(true)
+			end)
+		end
+	end)
+	Store.set({ view = "consolidation" })
+	spawnCurrent(consolidation.prepare)
+end
+
+function Actions.chooseConsolidation(choice: string, reviewed: any?)
+	if consolidation then
+		consolidation.choose(choice, reviewed)
+	end
+end
+
+function Actions.applyConsolidation()
+	if consolidation then
+		spawnCurrent(consolidation.apply)
+	end
+end
+
+function Actions.pauseConsolidation()
+	if consolidation then
+		consolidation.pause()
+	end
+end
+
+local loginRequestBusy = false
+local function loginRequest(request: () -> Result): Result
+	loginRequestBusy = true
+	local ok, result = pcall(request)
+	loginRequestBusy = false
+	if not ok then
+		error(result)
+	end
+	return result
+end
+
 function Actions.startLogin()
+	if loginRequestBusy then
+		return
+	end
 	runCurrent("login", function()
 		loginAttempt += 1
 		local attempt = loginAttempt
@@ -834,7 +1192,9 @@ function Actions.startLogin()
 			return
 		end
 		if Config.quickLogin then
-			local result = Client.testRegister(userId)
+			local result = loginRequest(function()
+				return Client.testRegister(userId)
+			end)
 			if attempt ~= loginAttempt or not resultCurrent(result) then
 				return
 			end
@@ -848,7 +1208,9 @@ function Actions.startLogin()
 			return
 		end
 		Store.set({ busyMessage = "Starting" })
-		local result = Client.loginStart(userId)
+		local result = loginRequest(function()
+			return Client.loginStart(userId)
+		end)
 		if attempt ~= loginAttempt or not resultCurrent(result) then
 			return
 		end
@@ -867,7 +1229,9 @@ function Actions.startLogin()
 			if not alive or attempt ~= loginAttempt then
 				return
 			end
-			local poll = Client.loginPoll(data.code, data.pollToken)
+			local poll = loginRequest(function()
+				return Client.loginPoll(data.code, data.pollToken)
+			end)
 			if not resultCurrent(poll) or attempt ~= loginAttempt then
 				return
 			end
@@ -899,7 +1263,7 @@ end
 function Actions.cancelLogin()
 	loginAttempt += 1
 	Store.clear("login", "busyMessage")
-	Store.set({ phase = "signedOut" })
+	Store.set({ phase = if Client.isLocal() then "ready" else "signedOut" })
 end
 
 function Actions.signOut()
@@ -918,6 +1282,12 @@ function Actions.signOut()
 end
 
 function Actions.showView(view: Store.View)
+	if
+		(view == "people" or view == "inbox" or view == "activity" or view == "notifications")
+		and not Actions.requireOnline(view)
+	then
+		return
+	end
 	Store.set({ view = view, sidebarOpen = false })
 	Store.clear("drawerItemId")
 	if view == "myTasks" then
@@ -937,7 +1307,9 @@ function Actions.showView(view: Store.View)
 		Actions.loadTrash()
 	elseif view == "settings" then
 		Actions.loadMe()
-		Actions.loadSessions()
+		if not Client.isLocal() then
+			Actions.loadSessions()
+		end
 	elseif view == "inbox" then
 		Actions.loadReports()
 	elseif view == "activity" then
@@ -947,6 +1319,13 @@ function Actions.showView(view: Store.View)
 end
 
 function Actions.openSettings(tab: Store.SettingsTab?)
+	local target = tab or Store.get().settingsTab
+	if
+		(target == "ai" or target == "devices" or target == "support" or target == "plan")
+		and not Actions.requireOnline(target)
+	then
+		return
+	end
 	Store.set({ settingsTab = tab or Store.get().settingsTab })
 	Actions.showView("settings")
 end
@@ -1026,6 +1405,9 @@ function Actions.loadDetail(listId: string, quiet: boolean?)
 end
 
 function Actions.openList(listId: string)
+	if Client.isLocal() then
+		listId = Client.resolveLocalListId(listId)
+	end
 	local state = Store.get()
 	if state.listId ~= listId then
 		Store.set({ listId = listId, detailLoading = true, view = "list", sidebarOpen = false })
@@ -1033,7 +1415,12 @@ function Actions.openList(listId: string)
 	else
 		Store.set({ view = "list", sidebarOpen = false })
 	end
-	Auth.setSetting(Config.settingKeys.lastListPrefix .. tostring(state.userId), listId)
+	Auth.setSetting(
+		if Client.isLocal()
+			then "localLastList:" .. (if state.userId > 0 then tostring(state.userId) else "guest")
+			else Config.settingKeys.lastListPrefix .. tostring(state.userId),
+		listId
+	)
 	Actions.loadDetail(listId)
 	changed()
 end
@@ -1900,7 +2287,13 @@ local function afterListResult(result: Result, message: string?, startedNavigati
 		Store.set({ listId = result.data.list.id, view = "list" })
 		Store.clear("detail", "drawerItemId")
 		applyDetail(result.data)
-		Auth.setSetting(Config.settingKeys.lastListPrefix .. tostring(Store.get().userId), result.data.list.id)
+		local userId = Store.get().userId
+		Auth.setSetting(
+			if Client.isLocal()
+				then "localLastList:" .. (if userId > 0 then tostring(userId) else "guest")
+				else Config.settingKeys.lastListPrefix .. tostring(userId),
+			result.data.list.id
+		)
 		Actions.refreshHome(true)
 		Actions.loadMe()
 		if message then
@@ -1952,6 +2345,10 @@ function Actions.createList(title: string?, template: string?)
 		if epoch ~= Client.generation() then
 			return
 		end
+		if Client.isLocal() then
+			afterListResult(Client.createList(title, template), "List saved on this computer.")
+			return
+		end
 		local entry, problem = requestRunner.create(title, template)
 		if entry then
 			runListRequest(entry, "List created.")
@@ -1977,6 +2374,10 @@ function Actions.duplicateList(listId: string)
 		if epoch ~= Client.generation() then
 			return
 		end
+		if Client.isLocal() then
+			afterListResult(Client.duplicateList(listId), "Copy saved on this computer.")
+			return
+		end
 		local entry, problem = requestRunner.duplicate(listId)
 		if entry then
 			runListRequest(entry, "Copy made. It is yours now.")
@@ -1987,6 +2388,10 @@ function Actions.duplicateList(listId: string)
 end
 
 function Actions.importList(format: string, content: string)
+	if Client.isLocal() then
+		afterListResult(Client.importList(format, content), "List imported on this computer.")
+		return
+	end
 	local epoch = Client.generation()
 	runCurrent("import", function()
 		if epoch ~= Client.generation() then
@@ -2184,7 +2589,7 @@ function Actions.exportList(listId: string, format: string, done: (string) -> ()
 			return
 		end
 		if result.ok then
-			done(result.data.url)
+			done(if Client.isLocal() then result.data.content else result.data.url)
 		else
 			fail(result)
 		end
@@ -2994,6 +3399,8 @@ end
 
 function Actions.shutdown()
 	alive = false
+	onlinePrompt.disconnect()
+	localStatus.disconnect()
 	navigationConnection.disconnect()
 	requestRunner.stop()
 	pendingRequests.stop()

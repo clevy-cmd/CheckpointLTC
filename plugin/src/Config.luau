@@ -9,12 +9,20 @@ local Config = {}
 
 Config.version = "1.2.5"
 Config.isTestBuild = flavor.isTestBuild == true
+Config.localWorkspaces = Config.isTestBuild
+Config.developmentVersion = "1.3.0"
+if Config.localWorkspaces then
+	Config.version = Config.developmentVersion
+end
 Config.productName = flavor.productName or "CheckpointLTC"
 Config.toolbarName = flavor.toolbarName or "LTCLevTec"
 Config.buttonText = flavor.buttonText or "CheckpointLTC"
 Config.widgetId = flavor.widgetId or "CheckpointLTCWidget"
 Config.actionPrefix = flavor.actionPrefix or "CheckpointLTC"
 Config.settingPrefix = flavor.settingPrefix or ""
+if Config.localWorkspaces then
+	Config.settingPrefix ..= "v130:"
+end
 Config.apiBaseUrl = flavor.apiBaseUrl or "https://checkpointltc.ltclevtec.com"
 Config.quickLogin = flavor.quickLogin == true
 Config.buildKey = flavor.buildKey
@@ -199,5 +207,16 @@ Config.whatsNew = {
 		},
 	},
 }
+
+if Config.localWorkspaces then
+	Config.whatsNew = {
+		version = Config.developmentVersion,
+		items = {
+			"Test local lists without connecting to the server. Log in with Roblox whenever you want to use online features.",
+			"Review differences before consolidating local work with your account. Confirmed progress can be recovered after an interruption.",
+			"This is a development build connected to staging. The published plugin remains on version 1.2.4.",
+		},
+	}
+end
 
 return Config

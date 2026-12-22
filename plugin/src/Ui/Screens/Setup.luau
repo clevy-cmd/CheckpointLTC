@@ -79,6 +79,8 @@ function Setup.new(ctx: any): any
 			local state = Store.get()
 			if state.phase == "login" then
 				Actions.cancelLogin()
+			elseif Config.localWorkspaces then
+				Actions.useLocally()
 			elseif state.storeUrl then
 				Overlay.prompt({
 					title = "Get CheckpointLTC",
@@ -130,8 +132,24 @@ function Setup.new(ctx: any): any
 					elseif state.busyMessage then state.busyMessage
 					else "Log in with Roblox"
 			)
-			secondary.root.Visible = loggingIn or (state.needsPurchase and state.storeUrl ~= nil)
-			secondary.setText(if loggingIn then "Cancel" else "Get it on the Creator Store")
+			secondary.root.Visible = Config.localWorkspaces
+				or loggingIn
+				or (state.needsPurchase and state.storeUrl ~= nil)
+			secondary.setText(
+				if loggingIn
+					then "Cancel"
+					elseif Config.localWorkspaces then "Use locally"
+					else "Get it on the Creator Store"
+			)
+			if
+				Config.localWorkspaces
+				and state.phase == "signedOut"
+				and not state.needsPurchase
+				and not state.banned
+			then
+				body.Text =
+					"Work with your team online, or keep your lists on this computer. You can log in with Roblox whenever you are ready."
+			end
 			foot.Text = if Config.quickLogin
 				then "Test build: logs in without Roblox, only on the test server."
 				else "Roblox only tells CheckpointLTC your UserId. Never your password."

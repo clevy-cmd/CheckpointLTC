@@ -742,7 +742,13 @@ function Settings.new(ctx: any): any
 		body.Position = UDim2.fromScale(0, if isAi then 0.07 else 0.13)
 		body.Size = UDim2.fromScale(1, if isAi then 0.93 else 0.87)
 		local me = state.me
-		local parts = { state.settingsTab, tostring(me and me.serverTime or 0), tostring(#(state.sessions or {})) }
+		local parts = {
+			state.settingsTab,
+			state.mode,
+			tostring(state.localConflicts or 0),
+			tostring(me and me.serverTime or 0),
+			tostring(#(state.sessions or {})),
+		}
 		for _, key in
 			{
 				"textSizing",
@@ -819,11 +825,41 @@ function Settings.new(ctx: any): any
 			return
 		end
 		add(Controls.divider(), 200)
+		if Config.localWorkspaces then
+			add(Controls.sectionTitle("Local workspace"), Kit.rows.section)
+			add(
+				Controls.button(
+					{ text = "Copy a local recovery backup", kind = "ghost", onClick = ctx.copyLocalBackup },
+					contentMaid
+				).root,
+				Kit.rows.button
+			)
+			if (state.localConflicts or 0) > 0 then
+				add(
+					Controls.button(
+						{ text = "Review saved local differences", kind = "ghost", onClick = ctx.reviewLocalConflicts },
+						contentMaid
+					).root,
+					Kit.rows.button
+				)
+			end
+			if state.mode ~= "local" then
+				add(
+					Controls.button({ text = "Use locally", kind = "ghost", onClick = Actions.useLocally }, contentMaid).root,
+					Kit.rows.button
+				)
+			end
+			add(Controls.divider(), 200)
+		end
 		add(
 			Controls.button({
-				text = "Log out on this computer",
+				text = if state.mode == "local" then "Log in with Roblox" else "Log out on this computer",
 				kind = "ghost",
 				onClick = function()
+					if Store.get().mode == "local" then
+						Actions.startLogin()
+						return
+					end
 					local waiting = Store.get().offline.waiting
 					Overlay.confirm({
 						title = if waiting > 0 then "Changes still waiting" else "Log out?",
