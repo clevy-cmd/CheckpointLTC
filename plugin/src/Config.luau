@@ -214,7 +214,7 @@ if Config.localWorkspaces then
 		items = {
 			"Test local lists without connecting to the server. Log in with Roblox whenever you want to use online features.",
 			"Review differences before consolidating local work with your account. Confirmed progress can be recovered after an interruption.",
-			"This is a development build connected to staging. The published plugin remains on version 1.2.4.",
+			"This development build uses staging. Your published plugin is unchanged.",
 		},
 	}
 end

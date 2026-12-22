@@ -283,11 +283,30 @@ function Consolidation.new(ctx: any): any
 						local localPair = issue.kind == "local_field"
 							or issue.kind == "local_task_match"
 							or issue.kind == "local_list_similarity"
+						local function describe(value: any, side: string): string
+							local text = showValue(value, field)
+							if issue.kind == "task_delete" or issue.kind == "list_delete" then
+								return text
+									.. "\nStatus: "
+									.. (
+										if side == "local"
+											then "In local trash"
+											elseif side == "online" then "Available online"
+											else "Available at last sync"
+									)
+							elseif
+								(issue.kind == "task_unavailable" or issue.kind == "list_unavailable")
+								and side == "online"
+							then
+								return "Missing or inaccessible to this account"
+							end
+							return text
+						end
 						local text = (if localPair then "SECOND LOCAL COPY\n" else "LOCAL\n")
-							.. showValue(issue.localValue, field)
+							.. describe(issue.localValue, "local")
 							.. (if localPair then "\n\nFIRST LOCAL COPY\n" else "\n\nONLINE\n")
-							.. showValue(issue.online, field)
-							.. (if issue.base then "\n\nLAST SYNCED\n" .. showValue(issue.base, field) else "")
+							.. describe(issue.online, "online")
+							.. (if issue.base then "\n\nLAST SYNCED\n" .. describe(issue.base, "base") else "")
 						Overlay.prompt({
 							title = "Review this difference",
 							body = field and ("Choose the " .. (fieldLabels[field] or field) .. " to keep.")
@@ -339,7 +358,11 @@ function Consolidation.new(ctx: any): any
 			if issue and issue.kind == "online_capacity" then
 				message.Text = issue.localValue.title .. "\n" .. issue.localValue.reason
 			end
-			local comparing = issue and (issue.kind == "field" or issue.kind == "local_field")
+			local comparingFields = issue and (issue.kind == "field" or issue.kind == "local_field")
+			local comparingDeletion = issue and (issue.kind == "task_delete" or issue.kind == "list_delete")
+			local comparingUnavailable = issue
+				and (issue.kind == "task_unavailable" or issue.kind == "list_unavailable")
+			local comparing = comparingFields or comparingDeletion or comparingUnavailable
 			message.Size = UDim2.fromScale(1, if comparing then 0.12 else 0.19)
 			details.Visible = comparing == true
 			track.Position = UDim2.fromScale(0, if comparing then 0.65 else 0.39)
@@ -353,7 +376,7 @@ function Consolidation.new(ctx: any): any
 			primary.root.Size = UDim2.fromScale(1, if comparing then 0.1 else 0.12)
 			secondary.root.Position = UDim2.fromScale(0, if comparing then 0.94 else 0.85)
 			secondary.root.Size = UDim2.fromScale(1, if comparing then 0.06 else 0.1)
-			if comparing then
+			if comparingFields then
 				local field = issue.localValue.field
 				message.Text = tostring(issue.localValue.title or "This task")
 					.. "\nChoose which "
@@ -363,6 +386,31 @@ function Consolidation.new(ctx: any): any
 					.. showValue(issue.localValue, field)
 				onlineValue.Text = (if issue.kind == "local_field" then "First local copy: " else "Online: ")
 					.. showValue(issue.online, field)
+			elseif comparingDeletion or comparingUnavailable then
+				local subject = tostring(issue.localValue.text or issue.localValue.title or "This saved work")
+				message.Text = subject
+					.. "\n"
+					.. (
+						if comparingDeletion
+							then "Choose whether to delete online or restore locally."
+							else "Choose how to preserve this work."
+					)
+				localValue.Text = if comparingDeletion then "Local: In trash" else "Local: Saved on this computer"
+				onlineValue.Text = if comparingDeletion then "Online: Available" else "Online: Missing or inaccessible"
+			elseif issue then
+				local prompts = {
+					task_match = "Review possible matching online tasks.",
+					list_match = "Review possible matching online lists.",
+					local_task_match = "Review these similar or duplicate local tasks.",
+					local_list_similarity = "Review these similar local list names.",
+					list_access = "Online access changed. Choose how to preserve this local copy.",
+					list_archived = "The online list is archived. Review reopening it before consolidating.",
+				}
+				if prompts[issue.kind] then
+					message.Text = tostring(issue.localValue.text or issue.localValue.title or "This saved work")
+						.. "\n"
+						.. prompts[issue.kind]
+				end
 			end
 			fill.Size = UDim2.fromScale(percent / 100, 1)
 			local accent, success = Theme.get("accent"), Theme.get("success")

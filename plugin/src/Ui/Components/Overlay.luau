@@ -679,6 +679,8 @@ function Overlay.prompt(options: PromptOptions)
 		Parent = card,
 	}, {})
 	local fieldScroll = Kit.scroll({ ZIndex = 114, ScrollBarThickness = 4, Parent = field })
+	local inputPaddingScale = if multiline then 0.03 else 0.05
+	local inputPadding = Kit.padding(inputPaddingScale)
 	local input = Kit.create("TextBox", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
@@ -692,7 +694,7 @@ function Overlay.prompt(options: PromptOptions)
 		TextYAlignment = if multiline then Enum.TextYAlignment.Top else Enum.TextYAlignment.Center,
 		ZIndex = 114,
 		Parent = fieldScroll,
-	}, { Kit.padding(if multiline then 0.03 else 0.05) })
+	}, { inputPadding })
 	input.FontFace = title.FontFace
 	input.TextSize = math.max(12, title.TextSize - 3)
 	Theme.bind(input, "TextColor3", "text")
@@ -712,6 +714,9 @@ function Overlay.prompt(options: PromptOptions)
 	local function fitInput()
 		local view = fieldScroll.AbsoluteSize.Y
 		local needed = textHeight(input.Text) + input.TextSize * 1.2
+		local verticalPadding = if view > 0 then inputPaddingScale * math.min(1, view / needed) else inputPaddingScale
+		inputPadding.PaddingTop = UDim.new(verticalPadding, 0)
+		inputPadding.PaddingBottom = UDim.new(verticalPadding, 0)
 		if view > 0 and needed > view then
 			fieldScroll.CanvasSize = UDim2.fromOffset(0, needed)
 			input.Size = UDim2.new(1, 0, 0, needed)
@@ -792,11 +797,13 @@ function Overlay.prompt(options: PromptOptions)
 		end)
 	elseif options.readOnly then
 		makeButton(options.confirm, true, 0, 1, closeModal)
-		task.defer(function()
-			input:CaptureFocus()
-			input.SelectionStart = 1
-			input.CursorPosition = #input.Text + 1
-		end)
+		if not multiline then
+			task.defer(function()
+				input:CaptureFocus()
+				input.SelectionStart = 1
+				input.CursorPosition = #input.Text + 1
+			end)
+		end
 	else
 		makeButton("Cancel", false, 0, 0.48, closeModal)
 		makeButton(options.confirm, true, 0.52, 0.48, submit)
@@ -852,7 +859,7 @@ function Overlay.prompt(options: PromptOptions)
 			local cardHeight = math.min(innerHeight / 0.92, hostHeight * 0.86)
 			local contentScale = innerHeight / (cardHeight * 0.92)
 			card.Size = UDim2.fromScale(0.88, cardHeight / hostHeight)
-			copyContent.Size = UDim2.fromScale(1, contentScale)
+			copyContent.Size = UDim2.fromScale(1, innerHeight / cardHeight)
 			copyScroll.CanvasSize = UDim2.fromScale(0, if contentScale > 1 then contentScale else 0)
 			title.Size = UDim2.fromScale(1, titleSize / innerHeight)
 			local y = titleSize + gap
