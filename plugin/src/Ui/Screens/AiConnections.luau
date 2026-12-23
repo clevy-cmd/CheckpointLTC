@@ -248,7 +248,10 @@ function AiConnections.build(add: (GuiObject, any) -> (), maid: any)
 		return
 	end
 	heading("Usage and limits")
-	button("Refresh usage", AiBridge.refresh, "ghost")
+	button("Refresh usage", function()
+		Actions.retryConnection()
+		AiBridge.refresh()
+	end, "ghost")
 	local primary, extra = {}, {}
 	for _, entry in data.accountUsage or {} do
 		table.insert(

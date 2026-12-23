@@ -323,6 +323,7 @@ function Consolidation.new(ctx: any): any
 				table.insert(choices, 2, { text = "", divider = true })
 				Dropdown.open(choices)
 			elseif current.stage == "paused" then
+				Actions.retryConnection()
 				Actions.reviewConsolidation()
 			elseif current.stage == "complete" then
 				if current.lastListId then

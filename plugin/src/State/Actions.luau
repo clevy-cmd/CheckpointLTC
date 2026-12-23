@@ -26,6 +26,8 @@ export type ToastAction = { label: string, run: () -> () }
 
 local Actions = {}
 
+Actions.retryConnection = Client.retryConnection
+
 Actions.toasted = Signal.new() :: Signal.Signal<ToastKind, string, ToastAction?>
 Actions.contentChanged = Signal.new() :: Signal.Signal<>
 Actions.onlineRequired = Signal.new() :: Signal.Signal<string>
@@ -824,6 +826,7 @@ local function startOffline(userId: number)
 end
 
 function Actions.syncNow()
+	Client.retryConnection()
 	if Offline.isDown() then
 		spawnCurrent(Client.meta)
 	else
@@ -840,6 +843,7 @@ function Actions.offlineDrafts(): { Offline.Entry }
 end
 
 function Actions.retryOfflineDraft(entry: Offline.Entry)
+	Client.retryConnection()
 	Offline.retry(entry)
 end
 
@@ -1179,6 +1183,7 @@ local function loginRequest(request: () -> Result): Result
 end
 
 function Actions.startLogin()
+	Client.retryConnection()
 	if loginRequestBusy then
 		return
 	end
@@ -1578,6 +1583,9 @@ local function pollNow(silent: boolean?, options: RefreshOptions)
 end
 
 function Actions.refresh(silent: boolean?, options: RefreshOptions?): boolean
+	if not silent then
+		Client.retryConnection()
+	end
 	if Store.get().phase ~= "ready" then
 		return false
 	end
@@ -2314,6 +2322,7 @@ local function runListRequest(entry: any, message: string)
 end
 
 function Actions.recoverSavedRequest(entry: any, done: ((Result) -> ())?)
+	Client.retryConnection()
 	local epoch = Client.generation()
 	runCurrent("savedRequest:" .. entry.id, function()
 		if not alive or epoch ~= Client.generation() then

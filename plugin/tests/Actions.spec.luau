@@ -13,6 +13,42 @@ return function(Actions, Client, Store, Debounce, Config)
 	end
 	Config.interaction.debounceSeconds = 0.02
 	Store.set({ userId = 1, phase = "signedOut" })
+	test("manual refresh clears connection delays but silent refresh does not", function()
+		local original = Client.retryConnection
+		local retries = 0
+		Client.retryConnection = function()
+			retries += 1
+		end
+		Actions.refresh(true)
+		Actions.refresh(true, { background = true })
+		assert(retries == 0, "An automatic refresh cleared the connection delay")
+		Actions.refresh(false)
+		Actions.refresh()
+		assert(retries == 2, "Manual refresh did not clear the connection delay")
+		Client.retryConnection = original
+	end)
+	test("sync retry draft and login clear connection delays", function()
+		local original, originalLogin = Client.retryConnection, Client.loginStart
+		local quick, userId = Config.quickLogin, Store.get().userId
+		local retries = 0
+		Client.retryConnection = function()
+			retries += 1
+		end
+		Client.loginStart = function()
+			return { ok = false, error = { code = "fixture", status = 0, message = "Fixture sign in stopped" } }
+		end
+		Config.quickLogin = false
+		Actions.syncNow()
+		Actions.retryOfflineDraft({})
+		Actions.startLogin()
+		waitFor(function()
+			return not Debounce.isBusy("login")
+		end)
+		assert(retries == 3, "An explicit connection retry kept the old delay")
+		Client.retryConnection, Client.loginStart = original, originalLogin
+		Config.quickLogin = quick
+		Store.set({ userId = userId })
+	end)
 	test("delayed setting intent cannot use a newer sign-in", function()
 		Actions.setAutoAssignees("fixturelist", { 1 })
 		Client.epoch += 1

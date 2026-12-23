@@ -7,7 +7,7 @@ local flavor: { [string]: any } = if flavorModule and flavorModule:IsA("ModuleSc
 
 local Config = {}
 
-Config.version = "1.3.1"
+Config.version = "1.3.2"
 Config.isTestBuild = flavor.isTestBuild == true
 Config.localWorkspaces = true
 Config.developmentVersion = Config.version
@@ -192,6 +192,7 @@ Config.rows = {
 Config.whatsNew = {
 	version = Config.version,
 	items = {
+		"Studio web access now asks once while you choose Allow. Refresh retries the connection without stacking prompts.",
 		"Large recovery copies and exports now open in numbered parts so the complete file can be copied safely.",
 		"Choose Log in with Roblox or Use locally when you start. Local work stays on this computer.",
 		"Reopen Studio to resume your local workspace. Online features explain when sign in is needed.",

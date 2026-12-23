@@ -14,6 +14,7 @@ local Client = {}
 Client.null = Http.null
 Client.reached = Http.reached
 Client.unreachable = Http.unreachable
+Client.retryConnection = Http.retryConnection
 
 local session = { userId = 0, key = nil :: string? }
 local epoch = 0
