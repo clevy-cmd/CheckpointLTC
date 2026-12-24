@@ -5,7 +5,12 @@ import WebSocket from "ws";
 const base = process.env.mcpTestOrigin || "http://127.0.0.1:8787";
 const origin = new URL(base);
 const local = origin.protocol === "http:" && ["localhost", "127.0.0.1"].includes(origin.hostname) && origin.pathname === "/";
-const staging = base === "https://checkpointltc-staging.clevy-236.workers.dev" && process.env.MCP_TEST_ALLOW_STAGING === "1";
+const staging = process.env.MCP_TEST_ALLOW_STAGING === "1"
+  && base === process.env.MCP_TEST_STAGING_ORIGIN
+  && origin.protocol === "https:"
+  && origin.pathname === "/" && !origin.search && !origin.hash
+  && !origin.username && !origin.password
+  && origin.hostname.split(".").some((label) => label.split("-").includes("staging"));
 if (!local && !staging) throw new Error("Tests require isolated loopback data or explicitly enabled staging.");
 const buildKey = process.env.MCP_TEST_KEY || "";
 if (staging && !buildKey) throw new Error("Staging tests need their build key supplied through the environment.");

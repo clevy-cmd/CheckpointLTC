@@ -66,7 +66,9 @@ for (const suite of suites) {
       publicOrigin: origin, mcpEnabled: "true", mcpWritesEnabled: "true",
       latestPluginVersion: "1.2.3", minPluginVersion: "1.0.0",
       REVIEW_PASSWORD: "testpass", TOKEN_KEY: randomBytes(32).toString("base64"),
-      discordTags: "{}", moderationThresholds: "{}",
+      discordTags: "{}", moderationThresholds: JSON.stringify(Object.fromEntries(
+        ["sexual", "minors", "violence", "gore", "hate", "selfharm", "illegal"].map((category) => [category, 0.5]),
+      )),
     },
   };
   let server;

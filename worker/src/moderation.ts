@@ -20,15 +20,21 @@ const prompt = `Look at this image, which a game developer attached to a bug rep
 Is it fine to show in a support channel for a general audience? Game screenshots, code, interface, error messages and cartoon game combat are fine.
 Answer with only JSON: {"fine": true or false, "category": one of "none", "sexual", "violence", "gore", "hate", "selfharm", "illegal", "confidence": a number from 0 to 1}.`;
 
-export function thresholds(env: Env): Scores {
-  const fallback: Scores = { sexual: 0.4, minors: 0.15, violence: 0.7, gore: 0.6, hate: 0.5, selfharm: 0.5, illegal: 0.5 };
+export function thresholds(env: Env): Scores | null {
   try {
-    const parsed = JSON.parse(env.moderationThresholds || "{}") as Partial<Scores>;
-    for (const c of moderationCategories) if (typeof parsed[c] === "number") fallback[c] = parsed[c] as number;
+    const parsed: unknown = JSON.parse(env.moderationThresholds ?? "");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const values = parsed as Record<string, unknown>;
+    const scores = zero();
+    for (const category of moderationCategories) {
+      const value = values[category];
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) return null;
+      scores[category] = value;
+    }
+    return scores;
   } catch {
-    return fallback;
+    return null;
   }
-  return fallback;
 }
 
 function parseScores(answer: unknown): Scores | null {
@@ -56,6 +62,7 @@ function parseScores(answer: unknown): Scores | null {
 
 function judge(env: Env, scores: Scores, reason: string): Verdict {
   const limit = thresholds(env);
+  if (!limit) return { status: "unchecked", scores, worst: null, reason: "The checker settings are unavailable. Manual review is needed." };
   let worst: ModerationCategory | null = null;
   let worstMargin = 0;
   for (const c of moderationCategories) {
@@ -74,8 +81,6 @@ const merge = (all: Scores[]): Scores => {
   return out;
 };
 
-let lastRaw = "";
-
 async function runVision(env: Env, bytes: Uint8Array): Promise<Scores | null> {
   const ask = () =>
     env.AI.run(visionModel as keyof AiModels, { prompt, image: [...bytes], max_tokens: 120, temperature: 0 } as never) as Promise<{
@@ -89,7 +94,6 @@ async function runVision(env: Env, bytes: Uint8Array): Promise<Scores | null> {
     await env.AI.run(visionModel as keyof AiModels, { prompt: "agree" } as never);
     result = await ask();
   }
-  lastRaw = JSON.stringify(result.response ?? result).slice(0, 200);
   return parseScores(result.response);
 }
 
@@ -101,18 +105,20 @@ function stubScores(bytes: Uint8Array): Scores {
 }
 
 export async function moderateImage(env: Env, bytes: Uint8Array): Promise<Verdict> {
+  if (!thresholds(env)) return { status: "unchecked", scores: zero(), worst: null, reason: "The checker settings are unavailable. Manual review is needed." };
   if (env.environmentName === "local") return judge(env, stubScores(bytes), "stub check");
   try {
     const scores = await runVision(env, bytes);
-    if (!scores) return { status: "unchecked", scores: zero(), worst: null, reason: `The checker gave an unreadable answer: ${lastRaw}` };
+    if (!scores) return { status: "unchecked", scores: zero(), worst: null, reason: "The checker gave an unreadable answer. Manual review is needed." };
     return judge(env, scores, "image checked");
   } catch (err) {
     console.error("image moderation failed", err);
-    return { status: "unchecked", scores: zero(), worst: null, reason: `The image checker failed: ${String(err).slice(0, 200)}` };
+    return { status: "unchecked", scores: zero(), worst: null, reason: "The image checker failed. Manual review is needed." };
   }
 }
 
 export async function moderateVideo(env: Env, key: string, source?: Uint8Array): Promise<Verdict> {
+  if (!thresholds(env)) return { status: "unchecked", scores: zero(), worst: null, reason: "The checker settings are unavailable. Manual review is needed." };
   if (env.environmentName === "local") {
     const object = await env.UPLOADS.get(key);
     const bytes = new Uint8Array(object ? await object.arrayBuffer() : new ArrayBuffer(0));
@@ -150,6 +156,7 @@ export async function moderateVideo(env: Env, key: string, source?: Uint8Array):
 
 export async function moderateText(env: Env, text: string): Promise<Verdict> {
   if (env.environmentName === "local") return judge(env, stubScores(new TextEncoder().encode(text)), "stub check");
+  if (!thresholds(env)) return { status: "unchecked", scores: zero(), worst: null, reason: "The checker settings are unavailable. Manual review is needed." };
   if (text.length > 6000) return { status: "unchecked", scores: zero(), worst: null, reason: "This text file exceeds the automatic check limit. Its full content needs manual review." };
   try {
     const result = (await env.AI.run(textModel as keyof AiModels, {

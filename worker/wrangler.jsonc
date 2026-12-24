@@ -10,7 +10,7 @@
   "migrations": [{ "tag": "mcpV1", "new_sqlite_classes": ["McpCoordinator"] }],
   "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "none", "run_worker_first": ["/media/*"] },
   "routes": [{ "pattern": "checkpointltc.ltclevtec.com", "custom_domain": true }],
-  "workers_dev": true,
+  "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false }, "traces": { "enabled": false } },
   "d1_databases": [
@@ -45,7 +45,6 @@
     "ROBLOX_CLIENT_ID": "1932536210596794355",
     "pluginAssetId": "104522423965573",
     "environmentName": "production",
-    "moderationThresholds": "{\"sexual\":0.4,\"minors\":0.15,\"violence\":0.7,\"gore\":0.6,\"hate\":0.5,\"selfharm\":0.5,\"illegal\":0.5}",
     "discordTags": "{\"bug\":{\"fromPlugin\":\"1574584076915052645\",\"held\":\"1574584385041072170\"},\"feedback\":{\"fromPlugin\":\"1574585526432960622\",\"held\":\"1574585439543627807\"}}"
   }
 }

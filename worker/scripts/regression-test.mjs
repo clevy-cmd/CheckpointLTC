@@ -4,12 +4,16 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { webcrypto } from "node:crypto";
 import ts from "typescript";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const external = createRequire(resolve(root, "package.json"));
+const moderationSettings = JSON.stringify(Object.fromEntries(
+  ["sexual", "minors", "violence", "gore", "hate", "selfharm", "illegal"].map((category) => [category, 0.5]),
+));
 let passed = 0;
 
 function modules(overrides = {}) {
@@ -47,6 +51,7 @@ function fixture() {
   }
   const env = {
     environmentName: "local",
+    moderationThresholds: moderationSettings,
     DB: {
       prepare(sql) {
         let args = [];
@@ -300,10 +305,49 @@ await test("upload capacity remains reserved when deletion fails", async () => {
   } finally { f.close(); }
 });
 
+await test("missing or invalid checker settings hold every attachment without calling providers", async () => {
+  const { thresholds, moderateImage, moderateVideo, moderateText } = modules()("src/moderation.ts");
+  const valid = JSON.parse(moderationSettings);
+  for (const settings of [undefined, "", "{", "{}", "null", "[]", "1", JSON.stringify({ ...valid, sexual: "0.5" }),
+    JSON.stringify({ ...valid, sexual: -1 }), JSON.stringify({ ...valid, sexual: 2 }),
+    moderationSettings.replace('0.5', '1e999')]) {
+    const env = { environmentName: "production", moderationThresholds: settings,
+      AI: { run: () => { throw Error("Should not call AI"); } },
+      UPLOADS: { get: () => { throw Error("Should not read storage"); } } };
+    assert.equal(thresholds(env), null);
+    assert.equal((await moderateImage(env, new Uint8Array())).status, "unchecked");
+    assert.equal((await moderateVideo(env, "fixture")).status, "unchecked");
+    assert.equal((await moderateText(env, "fixture")).status, "unchecked");
+  }
+  assert.notEqual(thresholds({ moderationThresholds: moderationSettings }), null);
+});
+
+await test("checker responses do not expose model output or provider errors", async () => {
+  const { moderateImage } = modules()("src/moderation.ts");
+  const env = { environmentName: "production", moderationThresholds: moderationSettings,
+    AI: { run: async () => ({ response: "private-model-output" }) } };
+  const unreadable = await moderateImage(env, new Uint8Array());
+  assert.equal(unreadable.status, "unchecked");
+  assert.equal(JSON.stringify(unreadable).includes("private-model-output"), false);
+});
+
+await test("MCP fixtures refuse production and unapproved remote targets before any requests", async () => {
+  for (const target of ["https://checkpointltc.ltclevtec.com", "https://production.example.workers.dev",
+    "https://test-staging.invalid/path", "https://user@test-staging.invalid", "http://test-staging.invalid",
+    "https://test-staging.invalid?target=other"]) {
+    const result = spawnSync(process.execPath, [resolve(root, "scripts/mcp-test.mjs")], {
+      env: { ...process.env, mcpTestOrigin: target, MCP_TEST_STAGING_ORIGIN: target, MCP_TEST_ALLOW_STAGING: "1", MCP_TEST_KEY: "fixture" },
+      encoding: "utf8", timeout: 5000, windowsHide: true,
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Tests require isolated loopback data/);
+  }
+});
+
 await test("malformed moderation and unchecked text suffixes are held", async () => {
   const { moderateText, moderateImage } = modules()("src/moderation.ts");
   let calls = 0;
-  const env = { environmentName: "production", AI: { run: async () => { calls++; return {}; } } };
+  const env = { environmentName: "production", moderationThresholds: moderationSettings, AI: { run: async () => { calls++; return {}; } } };
   assert.equal((await moderateText(env, "fixture")).status, "unchecked");
   calls = 0;
   assert.equal((await moderateText(env, "x".repeat(6001))).status, "unchecked");

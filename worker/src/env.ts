@@ -27,7 +27,7 @@ export interface Env {
   bulkLimiter: RateLimit;
   GAME_FLOOD_RULE?: string;
   environmentName: "production" | "staging" | "local";
-  moderationThresholds: string;
+  moderationThresholds?: string;
   discordTags: string;
   DISCORD_BUG_WEBHOOK: string;
   DISCORD_FEEDBACK_WEBHOOK: string;
